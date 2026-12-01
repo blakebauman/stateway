@@ -28,7 +28,7 @@
   record, tenant-scoped storage prefixes, and optional tenant-bound tokens.
 - [x] Session intent bound to the caller's token (`auth.intent_claim`).
 - [x] Kill switch: `[revoked]` agents and tools, and a `SIGHUP` reload of revocations, the
-  policy bundle and the tool catalog.
+  policy bundle, the tool catalog and the skills bundle.
 - [x] Request-size and concurrency limits on every route.
 - [x] Production readiness audit: all sixteen findings closed
   (`docs/audits/production-readiness.md`).
@@ -49,7 +49,6 @@
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP
   (ADR-0008).
-- [ ] Reload the skill bundle on `SIGHUP`, like the policy bundle and catalog.
 - [ ] A trace viewer for the local stack.
 - [ ] A model-backed `Decider`, once eval evidence shows it beats the rules.
 - [ ] A database-backed decision log, when scale calls for Cloud Run or Cloudflare Containers

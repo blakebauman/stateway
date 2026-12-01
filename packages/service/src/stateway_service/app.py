@@ -89,11 +89,13 @@ class DecisionApiRequest(BaseModel):
 
 @dataclass(frozen=True, slots=True)
 class PolicyState:
-    """What a reload replaces: the decision point, the tool catalog and the revocations."""
+    """What a reload replaces: the decision point, the tool catalog, the revocations and the
+    served skill bundle."""
 
     pdp: PolicyDecisionPoint
     catalog: ToolCatalog
     revocations: Revocations
+    skills: SkillBundle | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,6 +340,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
     connections: dict[str, McpClientConnection] = {}
     reload_lock = asyncio.Lock()
     last_reload: dict[str, bool | None] = {"ok": None}
+    # The served skill bundle; a reload swaps it with the rest of the policy state.
+    served: dict[str, SkillBundle | None] = {"skills": deps.skills}
 
     async def list_tools(
         ctx: Any, params: types.PaginatedRequestParams | None
@@ -353,8 +357,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             for entry in visible
         ]
         record = deps.enforcer.pdp.bundle.registry.agent(agent) if agent is not None else None
-        if deps.skills is not None and record is not None and record.skills:
-            skill_tool = _skill_tool(deps.skills, record.skills)
+        skills = served["skills"]
+        if skills is not None and record is not None and record.skills:
+            skill_tool = _skill_tool(skills, record.skills)
             if skill_tool is not None:
                 tools.append(skill_tool)
         return types.ListToolsResult(tools=tools)
@@ -367,7 +372,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
         # load_skill is served from the skill bundle, not an upstream; policy decides which
         # skills an agent may load.
-        skill_call = deps.skills is not None and params.name == SKILL_TOOL
+        skills = served["skills"]
+        skill_call = skills is not None and params.name == SKILL_TOOL
         entry = None if skill_call else gateway.catalog.get(params.name)
         # Visibility first: a hidden tool's schema is never consulted, so its parameters
         # cannot be learned from validation errors.
@@ -416,8 +422,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         result = _error(
             f"Denied: {enforcement.explain()}{detail} (decision {enforcement.decision.decision_id})"
         )
-        if enforcement.allowed and skill_call and deps.skills is not None:
-            result = _skill_result(deps.skills, arguments.get("skill"))
+        if enforcement.allowed and skill_call and skills is not None:
+            result = _skill_result(skills, arguments.get("skill"))
         elif enforcement.allowed:
             outcome = await gateway.call(agent, params.name, arguments)
             result = types.CallToolResult(
@@ -622,12 +628,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             gateway.catalog = state.catalog
             deps.enforcer.pdp = state.pdp
             deps.enforcer.revocations = state.revocations
+            served["skills"] = state.skills
             last_reload["ok"] = True
             _log.info(
-                "Policy reloaded: bundle %s, %d revoked agents, %d revoked tools",
+                "Policy reloaded: bundle %s, %d revoked agents, %d revoked tools, skills %s",
                 state.pdp.bundle.digest,
                 len(state.revocations.agents),
                 len(state.revocations.tools),
+                state.skills.digest if state.skills is not None else "none",
             )
 
     async def _retention_loop() -> None:

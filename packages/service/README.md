@@ -183,6 +183,7 @@ in the registry sees a `load_skill` tool whose description lists its skills' nam
 summaries. Loading a skill is decided like any other call, so only assigned skills load and
 every load is recorded with the skill name. The bundle must be trusted by its pinned
 `bundle_digest`, a signature from one of `trusted_keys`, or both, or the service doesn't start.
+To publish a new bundle, point `[skills]` at it and send `SIGHUP`.
 Each skill body is checked against the bundle again when it's served; a changed file is
 refused, and its path goes only to the log. Changing the bundle needs a restart.
 
@@ -195,9 +196,9 @@ agent or tool was revoked meanwhile.
 
 Apply a change without a restart by sending `SIGHUP` to the service, for example
 `docker kill --signal HUP <container>` or `kill -HUP <pid>`. The service re-reads its config
-file and applies three things together: `[revoked]`, the policy bundle (checked against
-`policy_bundle_digest`) and the tool catalog (checked against `catalog_digest`). The new
-catalog is checked against the upstream servers before it is used. If anything fails to load
+file and applies four things together: `[revoked]`, the policy bundle (checked against
+`policy_bundle_digest`), the tool catalog (checked against `catalog_digest`) and the
+`[skills]` bundle (checked against its digest or trusted keys). The new catalog is checked against the upstream servers before it is used. If anything fails to load
 or verify, nothing changes and the current policy stays in force. `/ready` reports the last
 result as `policy_reload` (`true`, `false`, or `null` before the first reload). Other settings
 need a restart, and the service logs which changed settings it ignored.

@@ -116,11 +116,13 @@ make agent INTENT=update_docs AS_USER=dana@example.com MODEL=qwen3.6:27b \
 The `update_docs` write waits until an approver decides it with `make approvals` in another
 shell.
 
-`make eval MODEL=qwen3.6:27b` evaluates the example's `answer-from-docs` skill with the same
-model: golden cases run in process with policy enforced, once with the skill and once
-without, and the report ends with the `EvalEvidence` for the skill's digest and whether it
-would pass promotion to the `core` tier. Models aren't deterministic, so repeat a close
-result before acting on it. Your own agents use the harness's `CentralService` (see
+`make eval MODEL=qwen3.6:27b` evaluates the example's two skills, `answer-from-docs` and
+`update-docs`, with the same model. Golden cases run in process with policy enforced, once
+with every skill and once with the skill under test removed, and the report gives each
+skill's `EvalEvidence` for its digest and whether it would pass promotion to the `core`
+tier. Writes are denied in evals, so the update cases check that the assistant reads first
+and reports the denial. Add `SKILL=update-docs` to evaluate one skill. Models aren't
+deterministic, so repeat a close result before acting on it. Your own agents use the harness's `CentralService` (see
 [packages/harness/README.md](packages/harness/README.md)) or any MCP client.
 
 ## Security
