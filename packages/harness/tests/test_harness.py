@@ -26,6 +26,7 @@ from stateway_harness import (
     RecordingMismatch,
     RunResult,
     Session,
+    SkillToolSource,
     ToolCall,
     ToolDefinition,
     ToolResult,
@@ -45,6 +46,7 @@ from stateway_policy import (
     read_decisions,
     verify_decision_log,
 )
+from stateway_skills import SkillBundle, build_bundle, load_skill, promote
 from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 CONTENT_MARKER = "PROMPT-CONTENT-MARKER"
@@ -330,3 +332,23 @@ async def test_session_user_reaches_the_decision_log(tmp_path: Path) -> None:
     await run(tmp_path, calls(("read_doc", {"path": "docs/a"})), on_behalf_of="dana@example.com")
     (record,) = read_decisions(tmp_path / "decisions.jsonl")
     assert record.request.on_behalf_of == "dana@example.com"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_skills_hide_host_paths_from_the_model(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression for SR-12: a failed skill read returned the filesystem path to the model."""
+    skill = load_skill(Path("examples/governed_docs/skills/answer-from-docs"))
+    digest = build_bundle(
+        [(skill, promote(skill, "domain", approved_by=("reviewer",)))], tmp_path / "bundle"
+    )
+    source = SkillToolSource(SkillBundle.load(tmp_path / "bundle", expected_digest=digest))
+    (tmp_path / "bundle" / "skills" / skill.name / "SKILL.md").unlink()
+    with caplog.at_level("WARNING", logger="stateway_harness.tools"):
+        result = await source.call("docs", "load_skill", {"skill": skill.name})
+    unknown = await source.call("docs", "load_skill", {"skill": "missing"})
+    assert result.is_error and result.content == "Skill unavailable: it could not be read"
+    assert str(tmp_path) not in result.content
+    assert str(tmp_path) in caplog.text
+    assert unknown.is_error and unknown.content == "Skill unavailable: Unknown skill 'missing'"

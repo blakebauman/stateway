@@ -18,6 +18,8 @@ The governed agent loop. Each turn it:
     write, the call is denied.
 - **Skills:** the system prompt lists skill names and descriptions only. The model calls the
   built-in `load_skill` tool, which also passes through the guard, to read a skill body.
+  If a body can't be read, the model gets a generic error and the file path goes only to
+  the log.
 - **`Session`:** binds a run to exactly one declared intent. `on_behalf_of` names the
   verified user the run acts for; the embedding application sets it, never the model.
 - **`open_session()`:** chooses that intent from the request with a `Decider` from

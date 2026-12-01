@@ -3,21 +3,21 @@
 ## 1. Verdict
 
 **SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1, SR-2, SR-3, SR-4, SR-5, SR-6, SR-10, SR-11, SR-15 and SR-16 are fixed, and SR-12
-is partly fixed. Every check passes on `a33a161`; SR-5 and SR-6 were fixed afterwards with
-their own regression tests. The open items are Medium or Low and none qualifies under the
-freeze. Two of them, SR-7 and SR-8, are documented as known limitations in `SECURITY.md`. The
-smallest remaining fixes are SR-12 and SR-13.
+audit, SR-1 to SR-6, SR-10 to SR-13, SR-15 and SR-16 are fixed. Every check passes on
+`a33a161`; SR-5, SR-6, SR-12 and SR-13 were fixed afterwards with their own regression tests.
+Four findings remain open, all Medium or Low, and none qualifies under the freeze. Two of them,
+SR-7 and SR-8, are documented as known limitations in `SECURITY.md`.
 
-## 2. Top five risks
+## 2. Remaining risks
+
+Four findings remain open:
 
 1. Shipped segments can be overwritten, because write-once storage isn't required (SR-7;
    documented in `SECURITY.md`).
 2. In central mode the caller picks the intent on every call (SR-8; documented in
    `SECURITY.md`).
 3. The `cedarpy` binding's provenance is unconfirmed (SR-9).
-4. `auth.mode = "static"` is accepted in any deployment without a warning (SR-13).
-5. No automated dependency updates or advisory scanning (SR-14).
+4. No automated dependency updates or advisory scanning (SR-14).
 
 ## 3. Scope and verification
 
@@ -66,15 +66,15 @@ Not checked:
 | Evals: golden cases, trajectory grading, ablation | Complete | `runner.py`, `trajectory.py`; `test_evals.py` | — |
 | Content-free traces and OTel GenAI spans | Complete | `events.py` `safe_identifier`; `test_telemetry.py::test_events_have_no_place_for_content` | — |
 | Central mode: `/mcp`, `/v1/decisions`, `/health`, `/ready` | Complete | `app.py`; `test_service.py::test_health_and_ready_are_public_and_everything_else_needs_identity`, `test_every_route_limits_body_size` | — |
-| Verified identity: JWT, static hashes, RFC 8693 delegation | Complete | `identity.py`; `test_service.py::test_jwt_verifier_requires_signature_audience_issuer_and_expiry`, `test_delegated_tokens_carry_the_user_into_decisions_only` | SR-13 |
+| Verified identity: JWT, static hashes, RFC 8693 delegation | Complete | `identity.py`; `test_service.py::test_jwt_verifier_requires_signature_audience_issuer_and_expiry`, `test_delegated_tokens_carry_the_user_into_decisions_only` | — |
 | Tenant isolation, one deployment per tenant | Complete | `app.py` `_Identity`, `config.py`; `test_service.py::test_each_deployment_serves_exactly_one_tenant` | — |
 | Kill switch: revoke an agent or tool | Complete | `enforcement.py` `Revocations`; service `[revoked]` reloaded on `SIGHUP` with the bundle and catalog; `test_policy.py::test_revocations_deny_first_and_after_an_approval_wait`, `test_service.py::test_sighup_applies_revocations_without_a_restart` | — |
 | Operator verification of the log | Complete | `stateway verify-log`, `stateway verify-segments` (`cli.py`); `test_service.py::test_operators_verify_the_log_from_the_command_line` | — |
 | Container image | Complete | `Dockerfile`; CI `container` job, `make image-check` | — |
 
 Test doubles (`StaticApprover`, `RecordedProvider`, `MemoryTraceSink`) can't be selected from
-service configuration. `StaticTokenVerifier` can be selected, through `auth.mode = "static"`
-(SR-13).
+service configuration. `StaticTokenVerifier` can be selected, through `auth.mode = "static"`,
+and the service logs a warning when it is (SR-13).
 
 ## 5. Findings
 
@@ -91,8 +91,8 @@ service configuration. `StaticTokenVerifier` can be selected, through `auth.mode
 | SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml:11`; `ROADMAP.md` | The maintainer and source of `cedarpy` are still unconfirmed (ADR-0001). | Confirm provenance, or build a stateway-owned binding over the upstream Cedar Rust crate. | Unverified | Open | N |
 | SR-10 | Approvals | Low | `packages/policy/src/stateway_policy/approval_queue.py:205-209` | An approval landing as the wait was cancelled left the queue and the decision log disagreeing. | Done: when the row was already decided at the deadline, the stored decision is returned. | Local: `test_approval_queue.py` | **Fixed** in `8576e17` | N |
 | SR-11 | Supply chain | Low | `packages/skills/src/stateway_skills/bundle.py:32`, `:40-48` | Manifest skill names and file paths weren't validated. | Done: names match the skill name pattern, and empty, `.` and `..` path segments are rejected. | Local: `test_skills.py::test_bundle_manifest_rejects_paths_outside_the_skill` | **Fixed** in `8576e17` | N |
-| SR-12 | Data handling | Low | `packages/harness/src/stateway_harness/tools.py:102` | Fixed in part: trace files are now created with mode 0600 (`recorder.py:50`). `load_skill` errors still return the filesystem path to the model. | Return a generic "skill unavailable" message and log the detail. | Local (code) | Open (partly fixed) | N |
-| SR-13 | Identity | Low | `packages/service/src/stateway_service/config.py:140-141` | `auth.mode = "static"` is documented for local use but accepted in any deployment without a warning. | Log a startup warning for static mode, or require an explicit `allow_static_tokens = true`. | Local (code) | Open | N |
+| SR-12 | Data handling | Low | `packages/harness/src/stateway_harness/tools.py` (`SkillToolSource.call`); `packages/telemetry/src/stateway_telemetry/recorder.py` | Trace files used the default umask, and a failed skill read returned the filesystem path to the model. | Done: trace files are created with mode 0600 (`8576e17`), and an unreadable skill body now returns a generic error to the model while the path goes only to the log. | Local: `test_harness.py::test_unreadable_skills_hide_host_paths_from_the_model` | **Fixed** | N |
+| SR-13 | Identity | Low | `packages/service/src/stateway_service/config.py` (`_verifier`) | `auth.mode = "static"` was accepted in any deployment without a warning. | Done: the service logs a startup warning in static mode that names `jwt` mode for production. | Local: `test_service.py::test_static_tokens_warn_that_they_are_for_local_use` | **Fixed** | N |
 | SR-14 | Developer workflow | Low | `.github/` | No automated dependency updates or advisory scanning. | Add Dependabot or Renovate for `uv.lock`, the Actions SHAs and the Docker digests, and add a `pip-audit` CI step. | Local | Open | N |
 | SR-15 | Gateway | High | `app.py` `_discover` | The startup tool re-check hid every catalog tool in the service tests, and the change failed lint. That was in uncommitted work at the first audit. | Done: the committed version passes lint and every service test. | Local: `test_service.py::test_hidden_tools_leak_no_schema_and_invalid_calls_are_recorded` | **Fixed** before commit (`9ed7e43`) | N |
 | SR-16 | Code quality | Low | `packages/service/src/stateway_service/app.py` (`ServiceDependencies`) | A docstring followed the wrong field. | Done: the docstring is back under `retain_local_records`. | Local (code) | **Fixed** in `cc3439a` | N |

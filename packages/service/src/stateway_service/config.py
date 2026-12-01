@@ -168,6 +168,10 @@ def _static_hashes(variable: str, environ: Mapping[str, str]) -> dict[str, str]:
 
 def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> IdentityVerifier:
     if auth.mode == "static":
+        _log.warning(
+            'auth.mode = "static" accepts long-lived bearer tokens and is meant for local use. '
+            'In production, use mode = "jwt" with tokens from an identity-aware proxy.'
+        )
         return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
     if not (auth.jwks_url and auth.audience and auth.issuer):
         raise ConfigurationError("JWT auth needs jwks_url, audience and issuer")

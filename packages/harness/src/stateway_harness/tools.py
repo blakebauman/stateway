@@ -1,5 +1,6 @@
 """Tool sources the agent can call. Every call still passes the guard first."""
 
+import logging
 from collections.abc import Mapping
 from typing import Literal, Protocol
 
@@ -15,6 +16,8 @@ __all__ = ["SKILL_TOOL_NAME", "GatewayToolSource", "SkillToolSource", "ToolSourc
 SKILL_TOOL_NAME = "load_skill"
 
 type PolicyInputType = Literal["string", "path", "long"]
+
+_log = logging.getLogger(__name__)
 
 _JSON_OBJECT: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
@@ -98,5 +101,9 @@ class SkillToolSource:
             return ToolResult(content="load_skill needs a skill name", is_error=True)
         try:
             return ToolResult(content=self.bundle.body(name))
-        except (SkillError, OSError) as error:
+        except SkillError as error:
             return ToolResult(content=f"Skill unavailable: {error}", is_error=True)
+        except OSError as error:
+            # The error names a file on this host; the operator needs it, the model does not.
+            _log.warning("A skill body could not be read: %s", error)
+            return ToolResult(content="Skill unavailable: it could not be read", is_error=True)
