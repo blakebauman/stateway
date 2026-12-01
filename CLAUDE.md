@@ -28,6 +28,8 @@ Six packages under `packages/`; dependencies point down this list:
 - `doris-harness`: agent loop, `ModelProvider` protocol, `PolicyGuard` (the PEP), skill
   loading. Depends on the four below.
 - `doris-evals`: depends on harness and skills.
+- `doris-service`: central mode (`doris serve`, `Dockerfile`). Depends on gateway, policy and
+  telemetry. `doris_policy.Enforcer` is the single enforcement path shared with the harness.
 - `doris-policy`: registry, Cedar compilation (`cedar.py`), decision point (`pdp.py`),
   hash-chained `DecisionLog`, approvals, replay. No workspace dependencies.
 - `doris-gateway`: MCP tool catalog and gateway. No workspace dependencies.

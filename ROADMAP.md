@@ -8,8 +8,9 @@
 
 ## Next
 
-- Central mode: one container image serving the gateway proxy (MCP over Streamable HTTP) and
-  a decision API, with `/health` and `/ready` (ADR-0002, ADR-0008).
+- [x] Central mode: one container image serving the gateway proxy (MCP over Streamable HTTP)
+  and a decision API, with `/health` and `/ready`, behind verified caller identity
+  (ADR-0002, ADR-0008).
 - Deployment adapters: a durable approver backed by a workflow engine, an object-store
   shipper for decision-log segments, and an optional second sink for decision logs.
 - [x] Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).

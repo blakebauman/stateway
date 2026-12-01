@@ -51,7 +51,16 @@ The output directory contains:
 | [doris-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
 | [doris-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
 | [doris-evals](packages/evals/README.md) | Golden cases, trajectory grading, with/without-skill ablation |
+| [doris-service](packages/service/README.md) | Central mode: MCP gateway proxy and decision API behind verified identity, with `/health` and `/ready`; `doris serve` and a container image |
 | [doris-telemetry](packages/telemetry/README.md) | OpenTelemetry GenAI spans and the content-free `doris.trace.v1` format |
+
+## Central mode
+
+`docker build -t doris-service .` builds the service image. It serves the tool gateway as an
+MCP proxy (`/mcp`) and a decision API (`/v1/decisions`) for many agents. The agent is
+always taken from a verified identity, either a signed token from an identity-aware proxy
+or hashed static tokens for local use, and never from the request. See
+[packages/service/README.md](packages/service/README.md).
 
 The architecture, its decisions and the source audit are in
 [docs/architecture](docs/architecture/02-reference-architecture.md).

@@ -1,0 +1,121 @@
+"""Service configuration: a TOML file plus environment variables for secrets."""
+
+import os
+import tomllib
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal
+
+from doris_gateway import ToolCatalog
+from doris_policy import DecisionLog, Enforcer, PolicyDecisionPoint, load_bundle
+from doris_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
+from jwt import PyJWKClient
+from pydantic import BaseModel, ConfigDict, Field
+
+from .app import ServiceDependencies
+from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier
+
+__all__ = ["AuthConfig", "ConfigurationError", "ServiceConfig", "dependencies", "load_config"]
+
+
+class ConfigurationError(ValueError):
+    pass
+
+
+class AuthConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["jwt", "static"]
+    jwks_url: str | None = None
+    audience: str | None = None
+    issuer: str | None = None
+    header: str = "authorization"
+    subject_claim: str = "sub"
+    # The name of the environment variable that holds token hashes, not a secret.
+    token_hashes_env: str = "DORIS_SERVICE_TOKEN_HASHES"  # noqa: S105
+
+
+class ServiceConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    policy_bundle: Path
+    policy_bundle_digest: str
+    catalog: Path
+    decision_log: Path
+    trace_log: Path | None = None
+    host: str = "127.0.0.1"
+    port: int = Field(default=8080, ge=1, le=65535)
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
+    allowed_origins: tuple[str, ...] = ()
+    approval_timeout_seconds: float = Field(default=300, gt=0)
+    servers: dict[str, str] = Field(default_factory=dict)
+    allowlists: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+    identities: dict[str, str] = Field(default_factory=dict)
+    auth: AuthConfig
+
+
+def load_config(path: Path) -> ServiceConfig:
+    """Read TOML. Relative paths resolve against the config file's directory."""
+    with path.open("rb") as stream:
+        data = tomllib.load(stream)
+    base = path.parent
+    for key in ("policy_bundle", "catalog", "decision_log", "trace_log"):
+        if key in data and not Path(data[key]).is_absolute():
+            data[key] = str(base / data[key])
+    return ServiceConfig.model_validate(data)
+
+
+def _static_hashes(variable: str, environ: Mapping[str, str]) -> dict[str, str]:
+    """Parse ``sha256hex=subject`` pairs separated by commas. Plain tokens never appear in
+    configuration."""
+    raw = environ.get(variable, "")
+    pairs: dict[str, str] = {}
+    for item in filter(None, (part.strip() for part in raw.split(","))):
+        digest, _, subject = item.partition("=")
+        if len(digest) != 64 or not subject:
+            raise ConfigurationError(f"{variable} must contain sha256hex=subject pairs")
+        pairs[digest] = subject
+    if not pairs:
+        raise ConfigurationError(f"Static auth needs token hashes in {variable}")
+    return pairs
+
+
+def _verifier(auth: AuthConfig, environ: Mapping[str, str]) -> IdentityVerifier:
+    if auth.mode == "static":
+        return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
+    if not (auth.jwks_url and auth.audience and auth.issuer):
+        raise ConfigurationError("JWT auth needs jwks_url, audience and issuer")
+    return JwtVerifier(
+        PyJWKClient(auth.jwks_url, cache_keys=True),
+        audience=auth.audience,
+        issuer=auth.issuer,
+        header=auth.header,
+        subject_claim=auth.subject_claim,
+    )
+
+
+def dependencies(
+    config: ServiceConfig, environ: Mapping[str, str] | None = None
+) -> ServiceDependencies:
+    env = os.environ if environ is None else environ
+    bundle = load_bundle(config.policy_bundle, expected_digest=config.policy_bundle_digest)
+    unknown = set(config.identities.values()) - {a.agent_id for a in bundle.registry.agents}
+    if unknown:
+        raise ConfigurationError(f"Identities map to unregistered agents: {sorted(unknown)}")
+    sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
+    return ServiceDependencies(
+        enforcer=Enforcer(
+            PolicyDecisionPoint(bundle),
+            DecisionLog(config.decision_log),
+            approval_timeout_seconds=config.approval_timeout_seconds,
+        ),
+        catalog=ToolCatalog.load(config.catalog),
+        allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
+        upstreams=dict(config.servers),
+        verifier=_verifier(config.auth, env),
+        identities=IdentityMap(config.identities),
+        telemetry=TraceRecorder(sinks),
+        decision_log_dir=str(config.decision_log.parent),
+        allowed_hosts=config.allowed_hosts,
+        allowed_origins=config.allowed_origins,
+    )

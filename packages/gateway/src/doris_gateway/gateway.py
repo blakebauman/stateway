@@ -103,6 +103,13 @@ class Gateway:
         self._connections = dict(connections)
         self._redact = redact
 
+    def attach(self, server: str, connection: McpConnection) -> None:
+        """Register an upstream connection opened after the gateway was created."""
+        self._connections[server] = connection
+
+    def connected(self, server: str) -> bool:
+        return server in self._connections
+
     def denial(self, agent_id: str, tool: str) -> tuple[DenialCode, str] | None:
         entry = self.catalog.get(tool)
         if entry is None:

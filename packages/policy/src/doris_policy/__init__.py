@@ -25,6 +25,7 @@ from .decision_log import (
     read_decisions,
     verify_decision_log,
 )
+from .enforcement import Enforcement, Enforcer
 from .intents import (
     Choice,
     Decider,
@@ -70,6 +71,8 @@ __all__ = [
     "DecisionRequest",
     "DeniedPatterns",
     "DenyAllApprover",
+    "Enforcement",
+    "Enforcer",
     "EngineRequest",
     "EngineResult",
     "Intent",

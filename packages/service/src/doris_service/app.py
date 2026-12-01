@@ -1,0 +1,275 @@
+"""The central service: an MCP gateway proxy and a decision API behind verified identity.
+
+Routes:
+- ``GET /health``: liveness. Unauthenticated.
+- ``GET /ready``: readiness (policy loaded, audit log writable, upstreams connected).
+  Unauthenticated; reports check names only.
+- ``POST /v1/decisions``: decide and record for enforcement points that run their own tools.
+- ``/mcp``: stateless MCP over Streamable HTTP. Each agent sees only its visible tools, and
+  every call is decided and recorded before it is forwarded.
+
+The agent is always the verified caller. The session intent comes from the
+``doris-intent`` header, which the calling harness sets from its bound session; it is
+checked against the agent's declared intents like any other policy input.
+"""
+
+import json
+import os
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from time import monotonic
+from typing import Any
+
+from doris_gateway import Gateway, McpClientConnection, ToolCatalog
+from doris_policy import DecisionLogError, DecisionRequest, Enforcer
+from doris_telemetry import ToolCallTraced, TraceRecorder
+from jsonschema import Draft202012Validator
+from mcp import types
+from mcp.server.lowlevel.server import Server
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .identity import IdentityMap, IdentityVerifier
+
+__all__ = ["DecisionApiRequest", "ServiceDependencies", "build_app"]
+
+_PUBLIC = frozenset({"/health", "/ready"})
+_AGENT_KEY = "doris_agent"
+
+
+class DecisionApiRequest(BaseModel):
+    """Body of ``POST /v1/decisions``. There is no agent field: the agent is the caller."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    tool: str = Field(min_length=1, max_length=128)
+    intent: str = Field(min_length=1, max_length=128)
+    inputs: dict[str, str | int] = Field(default_factory=dict)
+    run_id: str = Field(default="unknown", max_length=128)
+    call_id: str = Field(default="unknown", max_length=128)
+    tenant_id: str = Field(default="default", max_length=128)
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceDependencies:
+    enforcer: Enforcer
+    catalog: ToolCatalog
+    allowlists: Mapping[str, frozenset[str]]
+    upstreams: Mapping[str, str | MCPServer]
+    verifier: IdentityVerifier
+    identities: IdentityMap
+    telemetry: TraceRecorder
+    decision_log_dir: str
+    allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
+    allowed_origins: tuple[str, ...] = ()
+
+
+class _Identity:
+    """Pure ASGI middleware: verify every non-public HTTP request and attach the agent."""
+
+    def __init__(self, app: ASGIApp, verifier: IdentityVerifier, identities: IdentityMap) -> None:
+        self._app = app
+        self._verifier = verifier
+        self._identities = identities
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in _PUBLIC:
+            await self._app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
+        agent = self._identities.agent_for(await self._verifier.verify(headers))
+        if agent is None:
+            response = JSONResponse({"error": "unauthenticated"}, status_code=401)
+            await response(scope, receive, send)
+            return
+        scope.setdefault("state", {})[_AGENT_KEY] = agent
+        await self._app(scope, receive, send)
+
+
+def _agent(request: Any) -> str | None:
+    if request is None:
+        return None
+    state = getattr(request, "state", None)
+    agent = getattr(state, _AGENT_KEY, None)
+    return agent if isinstance(agent, str) else None
+
+
+def _header(request: Any, name: str, default: str) -> str:
+    headers = getattr(request, "headers", None)
+    value = headers.get(name) if headers is not None else None
+    return value if isinstance(value, str) and value else default
+
+
+def _error(text: str) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
+
+
+def build_app(deps: ServiceDependencies) -> Starlette:
+    gateway = Gateway(deps.catalog, allowlists=deps.allowlists, connections={})
+
+    async def list_tools(
+        ctx: Any, params: types.PaginatedRequestParams | None
+    ) -> types.ListToolsResult:
+        agent = _agent(ctx.request)
+        visible = gateway.visible_tools(agent) if agent is not None else []
+        return types.ListToolsResult(
+            tools=[
+                types.Tool(
+                    name=entry.name,
+                    description=entry.descriptor.description,
+                    input_schema=dict(entry.descriptor.input_schema),
+                )
+                for entry in visible
+            ]
+        )
+
+    async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        started = monotonic()
+        agent = _agent(ctx.request)
+        if agent is None:
+            return _error("Unauthenticated")
+        arguments: dict[str, JsonValue] = dict(params.arguments or {})
+        entry = deps.catalog.get(params.name)
+        if entry is not None:
+            errors = [
+                e.message
+                for e in Draft202012Validator(entry.descriptor.input_schema).iter_errors(arguments)
+            ]
+            if errors:
+                return _error("Invalid arguments: " + json.dumps(errors[:10]))
+        declared = entry.policy_inputs if entry is not None else {}
+        inputs: dict[str, str | int] = {}
+        for name, kind in declared.items():
+            value = arguments.get(name)
+            if (kind == "string" and isinstance(value, str)) or (
+                kind == "long" and isinstance(value, int) and not isinstance(value, bool)
+            ):
+                inputs[name] = value
+        request = DecisionRequest(
+            agent_id=agent,
+            tool=params.name,
+            intent=_header(ctx.request, "doris-intent", "unspecified"),
+            inputs=inputs,
+            tenant_id=_header(ctx.request, "doris-tenant", "default"),
+            run_id=_header(ctx.request, "doris-run-id", "unknown"),
+            call_id=str(ctx.request_id or "unknown"),
+        )
+        try:
+            enforcement = await deps.enforcer.enforce(
+                request, hidden=gateway.denial(agent, params.name)
+            )
+        except DecisionLogError:
+            return _error("Denied: the decision could not be recorded")
+        result = _error(
+            f"Denied: {enforcement.explain()} (decision {enforcement.decision.decision_id})"
+        )
+        if enforcement.allowed:
+            outcome = await gateway.call(agent, params.name, arguments)
+            result = types.CallToolResult(
+                content=[types.TextContent(type="text", text=outcome.text)],
+                is_error=outcome.is_error,
+            )
+        try:
+            turn = max(1, int(_header(ctx.request, "doris-turn", "1")))
+        except ValueError:
+            turn = 1
+        deps.telemetry.emit(
+            ToolCallTraced(
+                run_id=request.run_id[:128] or "unknown",
+                tenant_id=request.tenant_id[:128] or "default",
+                turn=turn,
+                call_id=request.call_id[:128],
+                tool=params.name[:128],
+                decision_id=enforcement.decision.decision_id,
+                outcome=enforcement.decision.outcome,
+                reason_code=enforcement.decision.reason_code,
+                policy_ids=enforcement.decision.policy_ids,
+                executed=enforcement.allowed,
+                is_error=bool(result.is_error),
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+        )
+        return result
+
+    mcp_server: Server[Any] = Server("doris", on_list_tools=list_tools, on_call_tool=call_tool)
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(deps.allowed_hosts),
+        allowed_origins=list(deps.allowed_origins),
+    )
+    mcp_app = mcp_server.streamable_http_app(
+        streamable_http_path="/mcp", stateless_http=True, transport_security=security
+    )
+
+    async def health(request: Request) -> Response:
+        return JSONResponse({"status": "ok"})
+
+    async def ready(request: Request) -> Response:
+        checks = {
+            "policy_bundle": bool(deps.enforcer.pdp.bundle.digest),
+            "decision_log_writable": os.access(deps.decision_log_dir, os.W_OK),
+            "upstreams_connected": all(gateway.connected(name) for name in deps.upstreams),
+        }
+        ok = all(checks.values())
+        return JSONResponse(
+            {"status": "ready" if ok else "not_ready", "checks": checks},
+            status_code=200 if ok else 503,
+        )
+
+    async def decisions(request: Request) -> Response:
+        agent = _agent(request)
+        if agent is None:
+            return JSONResponse({"error": "unauthenticated"}, status_code=401)
+        try:
+            body = DecisionApiRequest.model_validate_json(await request.body())
+        except ValidationError as error:
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
+                status_code=422,
+            )
+        decision_request = DecisionRequest(agent_id=agent, **body.model_dump())
+        try:
+            enforcement = await deps.enforcer.enforce(decision_request)
+        except DecisionLogError:
+            return JSONResponse({"error": "audit_unavailable"}, status_code=503)
+        return JSONResponse(
+            {
+                "final_outcome": enforcement.final_outcome,
+                "decision": enforcement.decision.model_dump(mode="json"),
+                "approval": enforcement.approval.model_dump(mode="json")
+                if enforcement.approval
+                else None,
+                "record": {
+                    "sequence": enforcement.record.sequence,
+                    "hash": enforcement.record.hash,
+                },
+            }
+        )
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async with AsyncExitStack() as stack:
+            for name, target in deps.upstreams.items():
+                gateway.attach(name, await stack.enter_async_context(McpClientConnection(target)))
+            await stack.enter_async_context(mcp_server.session_manager.run())
+            yield
+
+    app = Starlette(
+        routes=[
+            Route("/health", health, methods=["GET"]),
+            Route("/ready", ready, methods=["GET"]),
+            Route("/v1/decisions", decisions, methods=["POST"]),
+            Mount("/", app=mcp_app),
+        ],
+        middleware=[Middleware(_Identity, verifier=deps.verifier, identities=deps.identities)],
+        lifespan=lifespan,
+    )
+    return app

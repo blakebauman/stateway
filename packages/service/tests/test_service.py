@@ -1,0 +1,290 @@
+"""The central service: identity, readiness, the MCP proxy and the decision API."""
+
+import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+
+import httpx2
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from doris_gateway import ToolCatalog, ToolDescriptor
+from doris_policy import (
+    AgentRecord,
+    DecisionLog,
+    Enforcer,
+    Intent,
+    PolicyDecisionPoint,
+    RegistrySnapshot,
+    ToolPolicySpec,
+    compile_bundle,
+    read_decisions,
+    save_bundle,
+)
+from doris_service import (
+    ConfigurationError,
+    IdentityMap,
+    JwtVerifier,
+    ServiceDependencies,
+    StaticTokenVerifier,
+    build_app,
+    dependencies,
+    hash_token,
+    load_config,
+)
+from doris_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
+from jwt import PyJWKSet
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.server.mcpserver import MCPServer
+from mcp.types import TextContent
+
+BASE = "http://127.0.0.1:8080"
+TOKEN = "docs-agent-token"  # noqa: S105 - test credential
+
+
+def registry() -> RegistrySnapshot:
+    return RegistrySnapshot(
+        version="1",
+        tools=(
+            ToolPolicySpec(name="read_doc", inputs={"path": "string"}),
+            ToolPolicySpec(name="write_doc", inputs={"path": "string"}),
+        ),
+        agents=(
+            AgentRecord(
+                agent_id="docs",
+                version="1",
+                owner="o",
+                persona="p",
+                risk_tier="low",
+                model="m",
+                intents=(
+                    Intent(name="answer", description="d", actions=("read_doc",)),
+                    Intent(name="edit", description="d", actions=("read_doc", "write_doc")),
+                ),
+            ),
+        ),
+    )
+
+
+def upstream(documents: dict[str, str]) -> MCPServer:
+    server = MCPServer("docs")
+
+    @server.tool()
+    def read_doc(path: str) -> str:
+        """Read."""
+        return documents.get(path, "missing")
+
+    @server.tool()
+    def write_doc(path: str, content: str) -> str:
+        """Write."""
+        documents[path] = content
+        return "written"
+
+    @server.tool()
+    def delete_doc(path: str) -> str:
+        """Delete."""
+        return "deleted"
+
+    return server
+
+
+def catalog() -> ToolCatalog:
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
+        "required": ["path"],
+    }
+    tools = ToolCatalog()
+    tools.discover(
+        "docs",
+        [
+            ToolDescriptor(name=n, input_schema=schema)
+            for n in ("read_doc", "write_doc", "delete_doc")
+        ],
+    )
+    for name in ("read_doc", "write_doc"):
+        tools.enable(name, owner="o", policy_inputs={"path": "string"})
+    return tools
+
+
+def deps(tmp_path: Path, documents: dict[str, str], sink: MemoryTraceSink) -> ServiceDependencies:
+    return ServiceDependencies(
+        enforcer=Enforcer(
+            PolicyDecisionPoint(compile_bundle(registry())),
+            DecisionLog(tmp_path / "decisions.jsonl"),
+        ),
+        catalog=catalog(),
+        allowlists={"docs": frozenset({"read_doc", "write_doc", "delete_doc"})},
+        upstreams={"docs": upstream(documents)},
+        verifier=StaticTokenVerifier({hash_token(TOKEN): "svc:docs"}),
+        identities=IdentityMap({"svc:docs": "docs"}),
+        telemetry=TraceRecorder([sink]),
+        decision_log_dir=str(tmp_path),
+    )
+
+
+@asynccontextmanager
+async def running(
+    service: ServiceDependencies, headers: dict[str, str]
+) -> AsyncIterator[httpx2.AsyncClient]:
+    app = build_app(service)
+    async with app.router.lifespan_context(app):
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url=BASE, headers=headers) as http:
+            yield http
+
+
+@asynccontextmanager
+async def mcp_session(http: httpx2.AsyncClient) -> AsyncIterator[ClientSession]:
+    async with streamable_http_client(f"{BASE}/mcp", http_client=http) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            yield session
+
+
+@pytest.mark.asyncio
+async def test_health_and_ready_are_public_and_everything_else_needs_identity(
+    tmp_path: Path,
+) -> None:
+    async with running(deps(tmp_path, {}, MemoryTraceSink()), {}) as http:
+        assert (await http.get("/health")).json() == {"status": "ok"}
+        ready = await http.get("/ready")
+        assert ready.status_code == 200 and all(ready.json()["checks"].values())
+        assert (await http.post("/mcp", json={})).status_code == 401
+        assert (await http.post("/v1/decisions", json={})).status_code == 401
+        wrong = await http.post(
+            "/v1/decisions", json={}, headers={"authorization": "Bearer guessed"}
+        )
+        assert wrong.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_ready_reports_an_unwritable_audit_log(tmp_path: Path) -> None:
+    broken = replace(deps(tmp_path, {}, MemoryTraceSink()), decision_log_dir=str(tmp_path / "x"))
+    async with running(broken, {}) as http:
+        response = await http.get("/ready")
+    assert response.status_code == 503
+    assert response.json()["checks"]["decision_log_writable"] is False
+
+
+@pytest.mark.asyncio
+async def test_mcp_proxy_enforces_intent_and_records_every_call(tmp_path: Path) -> None:
+    documents = {"docs/a.md": "original"}
+    sink = MemoryTraceSink()
+    headers = {
+        "authorization": f"Bearer {TOKEN}",
+        "doris-intent": "answer",
+        "doris-run-id": "run-1",
+        "doris-turn": "2",
+    }
+    async with running(deps(tmp_path, documents, sink), headers) as http:
+        async with mcp_session(http) as session:
+            names = sorted(tool.name for tool in (await session.list_tools()).tools)
+            read = await session.call_tool("read_doc", {"path": "docs/a.md"})
+            write = await session.call_tool("write_doc", {"path": "docs/a.md", "content": "x"})
+            hidden = await session.call_tool("delete_doc", {"path": "docs/a.md"})
+    assert names == ["read_doc", "write_doc"]
+    assert not read.is_error and isinstance(read.content[0], TextContent)
+    assert read.content[0].text == "original"
+    assert write.is_error and isinstance(write.content[0], TextContent)
+    assert "out_of_intent" in write.content[0].text
+    assert hidden.is_error and documents == {"docs/a.md": "original"}
+    records = list(read_decisions(tmp_path / "decisions.jsonl"))
+    assert [(r.request.agent_id, r.request.tool, r.decision.reason_code) for r in records] == [
+        ("docs", "read_doc", "permitted"),
+        ("docs", "write_doc", "out_of_intent"),
+        ("docs", "delete_doc", "tool_disabled"),
+    ]
+    traced = [e for e in sink.events if isinstance(e, ToolCallTraced)]
+    assert [(e.run_id, e.turn, e.executed) for e in traced] == [
+        ("run-1", 2, True),
+        ("run-1", 2, False),
+        ("run-1", 2, False),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_decision_api_takes_the_agent_from_identity_only(tmp_path: Path) -> None:
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(deps(tmp_path, {}, MemoryTraceSink()), headers) as http:
+        spoof = await http.post(
+            "/v1/decisions",
+            json={
+                "agent_id": "admin",
+                "tool": "write_doc",
+                "intent": "edit",
+                "inputs": {"path": "a"},
+            },
+        )
+        allowed = await http.post(
+            "/v1/decisions", json={"tool": "write_doc", "intent": "edit", "inputs": {"path": "a"}}
+        )
+    assert spoof.status_code == 422 and ["agent_id"] in spoof.json()["fields"]
+    body = allowed.json()
+    assert body["final_outcome"] == "allow" and body["record"]["sequence"] == 0
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.agent_id == "docs"
+
+
+def _keys() -> tuple[rsa.RSAPrivateKey, PyJWKSet]:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    return key, PyJWKSet.from_dict({"keys": [public | {"kid": "k1", "alg": "RS256"}]})
+
+
+@pytest.mark.asyncio
+async def test_jwt_verifier_requires_signature_audience_issuer_and_expiry() -> None:
+    key, keys = _keys()
+    verifier = JwtVerifier(keys, audience="doris", issuer="https://idp.example")
+    now = int(time.time())
+    claims = {"sub": "svc:docs", "aud": "doris", "iss": "https://idp.example", "exp": now + 60}
+
+    def token(**changes: object) -> dict[str, str]:
+        signed = jwt.encode(claims | changes, key, algorithm="RS256", headers={"kid": "k1"})
+        return {"authorization": f"Bearer {signed}"}
+
+    assert await verifier.verify(token()) == "svc:docs"
+    assert await verifier.verify(token(aud="other")) is None
+    assert await verifier.verify(token(iss="https://evil.example")) is None
+    assert await verifier.verify(token(exp=now - 10)) is None
+    other_key, _ = _keys()
+    forged = jwt.encode(claims, other_key, algorithm="RS256", headers={"kid": "k1"})
+    assert await verifier.verify({"authorization": f"Bearer {forged}"}) is None
+    symmetric = jwt.encode(claims, "shared-secret-long-enough-for-hmac-256", algorithm="HS256")
+    assert await verifier.verify({"authorization": f"Bearer {symmetric}"}) is None
+    with pytest.raises(ValueError, match="asymmetric"):
+        JwtVerifier(keys, audience="a", issuer="i", algorithms=("HS256",))
+
+
+def test_config_loads_and_rejects_identities_for_unknown_agents(tmp_path: Path) -> None:
+    bundle = compile_bundle(registry())
+    save_bundle(bundle, tmp_path / "bundle.json")
+    catalog().save(tmp_path / "catalog.json")
+    config_text = f"""
+policy_bundle = "bundle.json"
+policy_bundle_digest = "{bundle.digest}"
+catalog = "catalog.json"
+decision_log = "logs/decisions.jsonl"
+
+[allowlists]
+docs = ["read_doc"]
+
+[identities]
+"svc:docs" = "docs"
+
+[auth]
+mode = "static"
+"""
+    (tmp_path / "service.toml").write_text(config_text)
+    env = {"DORIS_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    service = dependencies(load_config(tmp_path / "service.toml"), env)
+    assert service.allowlists == {"docs": frozenset({"read_doc"})}
+    with pytest.raises(ConfigurationError, match="token hashes"):
+        dependencies(load_config(tmp_path / "service.toml"), {})
+    (tmp_path / "service.toml").write_text(config_text.replace('= "docs"', '= "ghost"'))
+    with pytest.raises(ConfigurationError, match="unregistered agents"):
+        dependencies(load_config(tmp_path / "service.toml"), env)

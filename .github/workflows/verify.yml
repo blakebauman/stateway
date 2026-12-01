@@ -32,3 +32,15 @@ jobs:
       - run: uv run --locked pytest
       - name: Build and verify isolated installation
         run: uv run --locked python tools/verify_release.py
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6.2.0
+        with:
+          persist-credentials: false
+      - name: Build the service image
+        run: docker build --tag doris-service:ci .
+      - name: Check the image runs as an unprivileged user
+        run: test "$(docker image inspect doris-service:ci --format '{{.Config.User}}')" = doris

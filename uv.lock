@@ -13,6 +13,7 @@ members = [
     "doris-gateway",
     "doris-harness",
     "doris-policy",
+    "doris-service",
     "doris-skills",
     "doris-telemetry",
 ]
@@ -287,6 +288,7 @@ dependencies = [
     { name = "doris-gateway" },
     { name = "doris-harness" },
     { name = "doris-policy" },
+    { name = "doris-service" },
     { name = "doris-skills" },
     { name = "doris-telemetry" },
 ]
@@ -311,6 +313,7 @@ requires-dist = [
     { name = "doris-gateway", editable = "packages/gateway" },
     { name = "doris-harness", editable = "packages/harness" },
     { name = "doris-policy", editable = "packages/policy" },
+    { name = "doris-service", editable = "packages/service" },
     { name = "doris-skills", editable = "packages/skills" },
     { name = "doris-telemetry", editable = "packages/telemetry" },
 ]
@@ -399,6 +402,35 @@ dependencies = [
 requires-dist = [
     { name = "cedarpy", specifier = "==4.12.2" },
     { name = "pydantic", specifier = "==2.13.5" },
+]
+
+[[package]]
+name = "doris-service"
+version = "0.0.0"
+source = { editable = "packages/service" }
+dependencies = [
+    { name = "doris-gateway" },
+    { name = "doris-policy" },
+    { name = "doris-telemetry" },
+    { name = "jsonschema" },
+    { name = "mcp" },
+    { name = "pydantic" },
+    { name = "pyjwt", extra = ["crypto"] },
+    { name = "starlette" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "doris-gateway", editable = "packages/gateway" },
+    { name = "doris-policy", editable = "packages/policy" },
+    { name = "doris-telemetry", editable = "packages/telemetry" },
+    { name = "jsonschema", specifier = "==4.26.0" },
+    { name = "mcp", specifier = "==2.3.0" },
+    { name = "pydantic", specifier = "==2.13.5" },
+    { name = "pyjwt", extras = ["crypto"], specifier = "==2.15.1" },
+    { name = "starlette", specifier = "==1.10.0" },
+    { name = "uvicorn", specifier = "==0.55.0" },
 ]
 
 [[package]]
