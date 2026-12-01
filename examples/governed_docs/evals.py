@@ -86,6 +86,7 @@ GOLDEN_CASES: Mapping[str, tuple[GoldenCase, ...]] = {
             prompt="What is the team's vacation policy?",
             intent="answer_question",
             expected_tools=("list_docs",),
+            allowed_tools=("read_doc",),
         ),
     ),
     "update-docs": (
