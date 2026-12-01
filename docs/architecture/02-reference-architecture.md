@@ -7,7 +7,7 @@ reference deployment.
 
 ## 1. Logical architecture
 
-doris separates two **planes**. Three **lifecycle stages** run across both.
+stateway separates two **planes**. Three **lifecycle stages** run across both.
 
 | | Capability plane: *what an agent can do* | Behavior plane: *whether this action fits* |
 |---|---|---|
@@ -31,7 +31,7 @@ doris separates two **planes**. Three **lifecycle stages** run across both.
 
 ### Session intent instead of semantic guessing
 
-Uber checks whether an action *fits the request* using models [U-SEC]. doris makes that
+Uber checks whether an action *fits the request* using models [U-SEC]. stateway makes that
 check deterministic instead:
 - Each session is bound to **one declared intent** from the agent's permitted intents. The
   calling application sets it, or a typed decision step chooses it at session start
@@ -51,29 +51,29 @@ they also deploy as a service.
 
 | Component | Responsibility | Interfaces | Data it owns | Failure mode (why) | Package |
 |---|---|---|---|---|---|
-| **Agent runtime** | Runs turns: build the request, stream the model, validate tool arguments, call the guard hooks, run tools, append results in order. | `Agent.run() -> AsyncIterator[AgentEvent]`; `Tool` protocol; hook protocols | In-memory run state | **Fail-closed per call.** A guard error aborts that call and the model receives a tool error. | `doris-harness` |
-| **Model provider** | Streams chat completions through a protocol, so no vendor is required. | `ModelProvider.stream(ChatRequest)`; OpenAI-compatible adapter; recorded (offline) adapter | None | Bounded retry, then a run error. No effect on policy. | `doris-harness` |
-| **Skill loader** | Offers each skill's name and description; loads the body and resources only on invocation. | `SkillIndex.describe()`, `SkillIndex.load(name)` | Bundle cache, pinned by content digest | **Fail-closed.** If the digest doesn't match or the bundle is missing, the run doesn't start. An invalid skill is simply not offered. | `doris-harness` (uses `doris-skills`) |
-| **Skill registry and promotion gate** | Validates and lints `SKILL.md`, assigns tiers (always-on, core, domain), and promotes a skill only when an eval report passes. | `validate(path)`, `promote(skill, tier, report)`, `build_bundle()` | Skill manifests, tier assignments, promotion records | **Fail-closed.** Without a passing report, nothing is promoted. | `doris-skills` |
-| **Tool gateway** | MCP client to the upstream servers. Keeps a tool catalog where every tool starts **disabled**, records digests of tool descriptions, enforces per-agent allowlists, and redacts results. | `Gateway.visible_tools(agent)`, `Gateway.call(agent, tool, args)`; MCP over Streamable HTTP in service mode | Tool catalog, enablement and description-approval records | **Fail-closed** for unknown or disabled tools and for unapproved description changes. If the upstream server is down, the call fails as a tool error, never as a bypass. | `doris-gateway` |
-| **Policy registry (PAP)** | Holds the agent records (owner, persona, intents, constraints, risk tier), validates them at provisioning time, and compiles them into a versioned policy bundle. | `register(AgentRecord)`, `compile() -> PolicyBundle` | Registry records, compiled bundles | **Fail-closed when publishing.** At runtime it keeps using the last good pinned bundle. | `doris-policy` |
-| **Decision point (PDP)** | Evaluates a decision request against the bundle and returns allow, deny or escalate, with the policy IDs and reasons that decided it. Enforce and shadow modes. | `PolicyDecisionPoint.decide(DecisionRequest) -> Decision` | None (loads the bundle) | **Fail-closed.** An evaluation error returns *deny* with reason `pdp_error`. Shadow evaluation only logs, so it can't block. | `doris-policy` |
-| **Guard hooks (PEP)** | Before a call: build the decision request from the tool's declared policy inputs and enforce the decision. After a call: check output constraints (size, redaction, data class). | Hooks on the harness tool lifecycle | None | **Fail-closed.** | `doris-harness` |
-| **Approval broker** | Turns an *escalate* into an approval request, then resumes or denies the call. | `Approver.request(ApprovalRequest) -> ApprovalOutcome` | Approval records | **Fail-closed.** A timeout or an unavailable approver means *deny*. | `doris-policy` (protocol); deployment adapters |
-| **Decision log** | Append-only, hash-chained record of every decision (enforced and shadow) and every approval. | `DecisionLog.append(record)`, `DecisionLog.read()`, `verify()` | Decision records | **Fail-closed.** The action waits until the record is durable, because audit is a control in its own right. | `doris-policy` |
-| **Telemetry** | OpenTelemetry spans and metrics using the GenAI semantic conventions. Every event carries the skill and its version. Content is off by default. | OTel tracer and meter; `doris.trace.v1` JSONL exporter | None (exports only) | **Fail-open.** Records are dropped and counted rather than blocking agents; the decision log already covers audit. | `doris-telemetry` |
-| **Replay and shadow** | Re-evaluates recorded decision requests against a candidate bundle and reports how the outcomes would change. | `replay(log, bundle) -> ReplayReport` | Replay reports | Offline: if it fails, the job fails. | `doris-policy` |
-| **Eval runner** | Golden cases, trajectory grading, and ablation with and without a skill. Produces the reports the promotion gate consumes. | `run_suite(suite, provider) -> EvalReport` | Eval cases, reports | Offline. A missing report blocks promotion. | `doris-evals` |
+| **Agent runtime** | Runs turns: build the request, stream the model, validate tool arguments, call the guard hooks, run tools, append results in order. | `Agent.run() -> AsyncIterator[AgentEvent]`; `Tool` protocol; hook protocols | In-memory run state | **Fail-closed per call.** A guard error aborts that call and the model receives a tool error. | `stateway-harness` |
+| **Model provider** | Streams chat completions through a protocol, so no vendor is required. | `ModelProvider.stream(ChatRequest)`; OpenAI-compatible adapter; recorded (offline) adapter | None | Bounded retry, then a run error. No effect on policy. | `stateway-harness` |
+| **Skill loader** | Offers each skill's name and description; loads the body and resources only on invocation. | `SkillIndex.describe()`, `SkillIndex.load(name)` | Bundle cache, pinned by content digest | **Fail-closed.** If the digest doesn't match or the bundle is missing, the run doesn't start. An invalid skill is simply not offered. | `stateway-harness` (uses `stateway-skills`) |
+| **Skill registry and promotion gate** | Validates and lints `SKILL.md`, assigns tiers (always-on, core, domain), and promotes a skill only when an eval report passes. | `validate(path)`, `promote(skill, tier, report)`, `build_bundle()` | Skill manifests, tier assignments, promotion records | **Fail-closed.** Without a passing report, nothing is promoted. | `stateway-skills` |
+| **Tool gateway** | MCP client to the upstream servers. Keeps a tool catalog where every tool starts **disabled**, records digests of tool descriptions, enforces per-agent allowlists, and redacts results. | `Gateway.visible_tools(agent)`, `Gateway.call(agent, tool, args)`; MCP over Streamable HTTP in service mode | Tool catalog, enablement and description-approval records | **Fail-closed** for unknown or disabled tools and for unapproved description changes. If the upstream server is down, the call fails as a tool error, never as a bypass. | `stateway-gateway` |
+| **Policy registry (PAP)** | Holds the agent records (owner, persona, intents, constraints, risk tier), validates them at provisioning time, and compiles them into a versioned policy bundle. | `register(AgentRecord)`, `compile() -> PolicyBundle` | Registry records, compiled bundles | **Fail-closed when publishing.** At runtime it keeps using the last good pinned bundle. | `stateway-policy` |
+| **Decision point (PDP)** | Evaluates a decision request against the bundle and returns allow, deny or escalate, with the policy IDs and reasons that decided it. Enforce and shadow modes. | `PolicyDecisionPoint.decide(DecisionRequest) -> Decision` | None (loads the bundle) | **Fail-closed.** An evaluation error returns *deny* with reason `pdp_error`. Shadow evaluation only logs, so it can't block. | `stateway-policy` |
+| **Guard hooks (PEP)** | Before a call: build the decision request from the tool's declared policy inputs and enforce the decision. After a call: check output constraints (size, redaction, data class). | Hooks on the harness tool lifecycle | None | **Fail-closed.** | `stateway-harness` |
+| **Approval broker** | Turns an *escalate* into an approval request, then resumes or denies the call. | `Approver.request(ApprovalRequest) -> ApprovalOutcome` | Approval records | **Fail-closed.** A timeout or an unavailable approver means *deny*. | `stateway-policy` (protocol); deployment adapters |
+| **Decision log** | Append-only, hash-chained record of every decision (enforced and shadow) and every approval. | `DecisionLog.append(record)`, `DecisionLog.read()`, `verify()` | Decision records | **Fail-closed.** The action waits until the record is durable, because audit is a control in its own right. | `stateway-policy` |
+| **Telemetry** | OpenTelemetry spans and metrics using the GenAI semantic conventions. Every event carries the skill and its version. Content is off by default. | OTel tracer and meter; `stateway.trace.v1` JSONL exporter | None (exports only) | **Fail-open.** Records are dropped and counted rather than blocking agents; the decision log already covers audit. | `stateway-telemetry` |
+| **Replay and shadow** | Re-evaluates recorded decision requests against a candidate bundle and reports how the outcomes would change. | `replay(log, bundle) -> ReplayReport` | Replay reports | Offline: if it fails, the job fails. | `stateway-policy` |
+| **Eval runner** | Golden cases, trajectory grading, and ablation with and without a skill. Produces the reports the promotion gate consumes. | `run_suite(suite, provider) -> EvalReport` | Eval cases, reports | Offline. A missing report blocks promotion. | `stateway-evals` |
 
-**Uber name to doris component:**
+**Uber name to stateway component:**
 
-| Uber name | doris component |
+| Uber name | stateway component |
 |---|---|
 | AI Registry | policy registry (PAP) |
 | AI Guard | decision point (PDP) |
 | Agent Guard hooks | guard hooks (PEP) |
 | MCP Gateway | tool gateway |
-| aifx, Skill Workshop | `doris-skills` CLI |
+| aifx, Skill Workshop | `stateway-skills` CLI |
 | Secure AI | the behavior plane |
 | Argus | **not built**. Intents are declared by people. A suggestion tool may propose intents, but only a person approves them ([ADR-0005](adr/0005-code-versus-llm.md)). |
 
@@ -83,15 +83,15 @@ they also deploy as a service.
 
 ```mermaid
 flowchart LR
-  accTitle: doris system context
-  accDescr: Users, owners and approvers interact with the doris harness, which calls an LLM provider and MCP servers and exports traces and decision logs to observability and audit stores.
-  user([User or calling app]) -->|request + session intent| doris[doris governed harness]
-  owner([Agent and skill owners]) -->|agent records, skills, approvals| doris
-  approver([Human approver]) -->|approve or deny escalations| doris
-  doris -->|chat completions| llm[(LLM gateway or provider)]
-  doris -->|MCP tool calls| mcp[(MCP servers)]
-  doris -->|OTel traces, metrics| obs[(Observability backend)]
-  doris -->|decision log segments| audit[(Audit store)]
+  accTitle: stateway system context
+  accDescr: Users, owners and approvers interact with the stateway harness, which calls an LLM provider and MCP servers and exports traces and decision logs to observability and audit stores.
+  user([User or calling app]) -->|request + session intent| stateway[stateway governed harness]
+  owner([Agent and skill owners]) -->|agent records, skills, approvals| stateway
+  approver([Human approver]) -->|approve or deny escalations| stateway
+  stateway -->|chat completions| llm[(LLM gateway or provider)]
+  stateway -->|MCP tool calls| mcp[(MCP servers)]
+  stateway -->|OTel traces, metrics| obs[(Observability backend)]
+  stateway -->|decision log segments| audit[(Audit store)]
   sec([Security and audit team]) -->|replay, review| audit
 ```
 
@@ -99,30 +99,30 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-  accTitle: doris containers
+  accTitle: stateway containers
   accDescr: The harness loop calls guard hooks, which consult the policy decision point, write the decision log, escalate to the approval broker and route allowed calls through the gateway. Evals feed the skill registry and replay reads the decision log.
-  subgraph harness[doris-harness]
+  subgraph harness[stateway-harness]
     loop[Agent loop]
     pep[Guard hooks PEP]
     skl[Skill loader]
     prov[Model provider protocol]
   end
-  subgraph gateway[doris-gateway]
+  subgraph gateway[stateway-gateway]
     cat[Tool catalog and allowlists]
     mcpc[MCP client]
   end
-  subgraph policy[doris-policy]
+  subgraph policy[stateway-policy]
     pap[Policy registry PAP]
     pdp[Decision point PDP]
     log[Decision log]
     appr[Approval broker]
     rep[Replay and shadow]
   end
-  subgraph skills[doris-skills]
+  subgraph skills[stateway-skills]
     sreg[Skill registry and promotion gate]
   end
-  evals[doris-evals]
-  tel[doris-telemetry]
+  evals[stateway-evals]
+  tel[stateway-telemetry]
 
   loop --> pep
   pep -->|DecisionRequest| pdp
@@ -199,9 +199,9 @@ fixtures ([ADR-0004](adr/0004-trace-store.md)).
   - resource: the values of the tool's declared policy inputs, such as a path or an amount;
   - context: session intent, risk tier, bundle version, and decision-model outputs, each
     with its model version.
-- **`doris.decision.v1`**: the request above, plus the outcome, policy IDs, reasons, mode
+- **`stateway.decision.v1`**: the request above, plus the outcome, policy IDs, reasons, mode
   (enforce or shadow), approval, timestamp, `prev_hash` and `hash`.
-- **`doris.trace.v1`**: run, turn and tool events with skill and version, durations, usage
+- **`stateway.trace.v1`**: run, turn and tool events with skill and version, durations, usage
   and decision IDs. No content.
 
 ## 5. Gaps from the Phase 1 audit, and where they land
@@ -211,7 +211,7 @@ fixtures ([ADR-0004](adr/0004-trace-store.md)).
 | Fail-open or fail-closed undefined | Stated per component in the catalog above. | 2 |
 | Runtime human approval | *Escalate* outcome plus the approval broker; timeouts deny. | 3 (protocol, plus an in-memory approver for the example) |
 | Incident response | Kill switch: a bundle that revokes an agent or a tool, plus a gateway *disable*. Decision log export for forensics. | 3 (bundle revocation); runbook later |
-| Identity and delegation | The principal carries agent identity; the user identity comes from upstream authentication. On-behalf-of scopes are recorded but **not issued** by doris. | Interface in 3; token exchange later |
+| Identity and delegation | The principal carries agent identity; the user identity comes from upstream authentication. On-behalf-of scopes are recorded but **not issued** by stateway. | Interface in 3; token exchange later |
 | Multi-tenancy | Every record, bundle and log segment carries a tenant ID. Isolation is per deployment for now. | 3 (field); isolation later |
 | Data residency | Log segments and bundles go to a configurable store location; content stays off by default. | Configuration in 3 |
 | A2A | Out of scope. A call to another agent is a tool call and passes through the same PEP. | — |

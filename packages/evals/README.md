@@ -1,4 +1,4 @@
-# doris-evals
+# stateway-evals
 
 Golden cases, trajectory grading and with-skill versus without-skill ablation.
 
@@ -11,4 +11,4 @@ Golden cases, trajectory grading and with-skill versus without-skill ablation.
 - `ablate(cases, with_skill=..., without_skill=...)` compares the two variants with a
   `Judge`. The default `TrajectoryJudge` is deterministic and sees outcome metrics only.
 - `to_evidence(skill, suite, ablation)` binds the results to the skill's digest for
-  `doris_skills.promote`.
+  `stateway_skills.promote`.

@@ -1,4 +1,4 @@
-# doris-policy
+# stateway-policy
 
 The behavior plane: a policy registry (agents, intents, constraints, declared tool inputs),
 a deterministic decision point built on [Cedar](https://www.cedarpolicy.com/), an
@@ -7,7 +7,7 @@ candidate policies.
 
 ```python
 from pathlib import Path
-from doris_policy import (
+from stateway_policy import (
     DecisionRequest,
     PolicyDecisionPoint,
     compile_bundle,

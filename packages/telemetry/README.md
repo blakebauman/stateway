@@ -1,14 +1,14 @@
-# doris-telemetry
+# stateway-telemetry
 
-Content-free tracing for governed agents. `TraceRecorder` writes `doris.trace.v1` events to
+Content-free tracing for governed agents. `TraceRecorder` writes `stateway.trace.v1` events to
 sinks and mirrors each one as an OpenTelemetry span that uses the GenAI semantic conventions
 (`gen_ai.operation.name`, `gen_ai.agent.id`, `gen_ai.tool.name`, token usage). Spans also
-carry `doris.skill.name`, `doris.skill.version`, `doris.decision.*` and
-`doris.policy.bundle_digest`.
+carry `stateway.skill.name`, `stateway.skill.version`, `stateway.decision.*` and
+`stateway.policy.bundle_digest`.
 
 ```python
 from pathlib import Path
-from doris_telemetry import JsonlTraceSink, TraceRecorder
+from stateway_telemetry import JsonlTraceSink, TraceRecorder
 
 recorder = TraceRecorder([JsonlTraceSink(Path("trace.jsonl"))])
 ```
@@ -20,6 +20,6 @@ they are no-ops.
   results, and they reject unknown fields.
 - **Fail-open:** a sink or span error drops that record and increments
   `TraceRecorder.dropped`; it never stops an agent. Audit durability belongs to the decision
-  log in `doris-policy`.
+  log in `stateway-policy`.
 
 Format: [docs/formats.md](docs/formats.md).

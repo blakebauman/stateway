@@ -50,7 +50,7 @@ class PolicyBundle(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_: Annotated[str, Field(alias="schema")] = "doris.policy.bundle.v1"
+    schema_: Annotated[str, Field(alias="schema")] = "stateway.policy.bundle.v1"
     version: str
     digest: str
     policies: str

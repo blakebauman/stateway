@@ -1,1 +1,1 @@
-"""Runnable doris examples."""
+"""Runnable stateway examples."""

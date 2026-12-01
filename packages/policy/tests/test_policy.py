@@ -6,7 +6,10 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from doris_policy import (
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from pydantic import ValidationError
+from stateway_policy import (
     AgentRecord,
     AllowedPrefixes,
     ApprovalOutcome,
@@ -31,9 +34,6 @@ from doris_policy import (
     request_approval,
     verify_decision_log,
 )
-from hypothesis import given, settings
-from hypothesis import strategies as st
-from pydantic import ValidationError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 DOCS = Path(__file__).parents[1] / "docs"

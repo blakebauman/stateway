@@ -1,4 +1,4 @@
-# doris-gateway
+# stateway-gateway
 
 An MCP tool gateway. Discovered tools start **disabled**. An owner enables a tool and
 declares which of its arguments are policy inputs. Any change to a tool's description or
@@ -6,7 +6,7 @@ input schema hides the tool until the owner approves the new digest. Each agent 
 the usable tools on its allowlist.
 
 ```python
-from doris_gateway import Gateway, McpClientConnection, ToolCatalog
+from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
 
 async with McpClientConnection("https://mcp.example.com/mcp") as connection:
     catalog = ToolCatalog()
@@ -24,6 +24,6 @@ async with McpClientConnection("https://mcp.example.com/mcp") as connection:
 use. Calls to hidden tools raise `GatewayDenied` with a code (`unknown_tool`,
 `tool_disabled`, `description_unapproved`, `not_allowlisted`). An optional `redact` function
 filters result text. The gateway decides what an agent can *see*; the decision point in
-`doris-policy` decides whether each call fits the session (ADR-0002).
+`stateway-policy` decides whether each call fits the session (ADR-0002).
 
 Format: [docs/formats.md](docs/formats.md).

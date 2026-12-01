@@ -1,18 +1,18 @@
 [project]
-name = "doris"
+name = "stateway"
 version = "0.0.0"
 description = "A governed agent harness"
 authors = [{ name = "Blake Bauman" }]
 license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
-    "doris-telemetry==0.0.0",
-    "doris-policy==0.0.0",
-    "doris-skills==0.0.0",
-    "doris-gateway==0.0.0",
-    "doris-harness==0.0.0",
-    "doris-evals==0.0.0",
-    "doris-service==0.0.0",
+    "stateway-telemetry==0.0.0",
+    "stateway-policy==0.0.0",
+    "stateway-skills==0.0.0",
+    "stateway-gateway==0.0.0",
+    "stateway-harness==0.0.0",
+    "stateway-evals==0.0.0",
+    "stateway-service==0.0.0",
 ]
 
 [dependency-groups]
@@ -37,13 +37,13 @@ required-version = ">=0.11.29"
 members = ["packages/*"]
 
 [tool.uv.sources]
-doris-telemetry = { workspace = true }
-doris-policy = { workspace = true }
-doris-skills = { workspace = true }
-doris-gateway = { workspace = true }
-doris-harness = { workspace = true }
-doris-evals = { workspace = true }
-doris-service = { workspace = true }
+stateway-telemetry = { workspace = true }
+stateway-policy = { workspace = true }
+stateway-skills = { workspace = true }
+stateway-gateway = { workspace = true }
+stateway-harness = { workspace = true }
+stateway-evals = { workspace = true }
+stateway-service = { workspace = true }
 
 [tool.ruff]
 target-version = "py314"

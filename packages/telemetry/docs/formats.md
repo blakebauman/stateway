@@ -1,4 +1,4 @@
-# Formats: `doris.trace.v1`
+# Formats: `stateway.trace.v1`
 
 One JSON object per line. Schema: [trace.schema.json](trace.schema.json). Golden fixture:
 [tests/fixtures/trace.jsonl](../tests/fixtures/trace.jsonl).

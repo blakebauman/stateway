@@ -5,7 +5,12 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from doris_telemetry import (
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as semconv
+from pydantic import ValidationError
+from stateway_telemetry import (
     JsonlTraceSink,
     MemoryTraceSink,
     ModelCallTraced,
@@ -16,11 +21,6 @@ from doris_telemetry import (
     attributes,
     read_jsonl,
 )
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as semconv
-from pydantic import ValidationError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCHEMA = json.loads((Path(__file__).parents[1] / "docs/trace.schema.json").read_text())
@@ -93,8 +93,8 @@ def test_spans_follow_genai_conventions() -> None:
     tool = spans["execute_tool read_doc"].attributes or {}
     assert tool["gen_ai.operation.name"] == "execute_tool"
     assert tool["gen_ai.agent.id"] == "docs"
-    assert tool["doris.skill.name"] == "answer" and tool["doris.skill.version"] == "1.0.0"
-    assert tool["doris.decision.reason_code"] == "out_of_intent"
+    assert tool["stateway.skill.name"] == "answer" and tool["stateway.skill.version"] == "1.0.0"
+    assert tool["stateway.decision.reason_code"] == "out_of_intent"
     chat = spans["chat m"].attributes or {}
     assert chat["gen_ai.usage.input_tokens"] == 5
     start, end = spans["chat m"].start_time, spans["chat m"].end_time

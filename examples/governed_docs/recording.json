@@ -1,6 +1,6 @@
 {
-  "schema": "doris.recording.v1",
-  "model": "doris-example-model",
+  "schema": "stateway.recording.v1",
+  "model": "stateway-example-model",
   "responses": [
     {
       "expect_tools": ["list_docs", "load_skill", "read_doc", "write_doc"],

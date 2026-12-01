@@ -4,8 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 
-from doris_gateway import Gateway, McpClientConnection, ToolCatalog
-from doris_harness import (
+from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
+from stateway_harness import (
     Agent,
     AgentConfig,
     CompositeToolSource,
@@ -19,7 +19,7 @@ from doris_harness import (
     SkillToolSource,
     open_session,
 )
-from doris_policy import (
+from stateway_policy import (
     DecisionLog,
     DecisionRecord,
     DenyAllApprover,
@@ -34,8 +34,8 @@ from doris_policy import (
     save_bundle,
     verify_decision_log,
 )
-from doris_skills import SkillBundle, build_bundle, lint_skill, load_skill, promote
-from doris_telemetry import JsonlTraceSink, TraceRecorder
+from stateway_skills import SkillBundle, build_bundle, lint_skill, load_skill, promote
+from stateway_telemetry import JsonlTraceSink, TraceRecorder
 
 from .docs_server import build_docs_server
 

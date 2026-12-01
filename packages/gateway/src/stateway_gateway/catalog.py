@@ -75,12 +75,12 @@ class DiscoveryReport(BaseModel):
 
 
 class CatalogFile(BaseModel):
-    """The persisted ``doris.gateway.catalog.v1`` document."""
+    """The persisted ``stateway.gateway.catalog.v1`` document."""
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_: Literal["doris.gateway.catalog.v1"] = Field(
-        default="doris.gateway.catalog.v1", alias="schema"
+    schema_: Literal["stateway.gateway.catalog.v1"] = Field(
+        default="stateway.gateway.catalog.v1", alias="schema"
     )
     entries: list[CatalogEntry]
 

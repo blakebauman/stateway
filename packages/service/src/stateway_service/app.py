@@ -9,7 +9,7 @@ Routes:
   every call is decided and recorded before it is forwarded.
 
 The agent is always the verified caller. The session intent comes from the
-``doris-intent`` header, which the calling harness sets from its bound session; it is
+``stateway-intent`` header, which the calling harness sets from its bound session; it is
 checked against the agent's declared intents like any other policy input.
 """
 
@@ -21,9 +21,6 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
-from doris_gateway import Gateway, McpClientConnection, ToolCatalog
-from doris_policy import DecisionLogError, DecisionRequest, Enforcer
-from doris_telemetry import ToolCallTraced, TraceRecorder
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel.server import Server
@@ -36,13 +33,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
+from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
+from stateway_policy import DecisionLogError, DecisionRequest, Enforcer
+from stateway_telemetry import ToolCallTraced, TraceRecorder
 
 from .identity import IdentityMap, IdentityVerifier
 
 __all__ = ["DecisionApiRequest", "ServiceDependencies", "build_app"]
 
 _PUBLIC = frozenset({"/health", "/ready"})
-_AGENT_KEY = "doris_agent"
+_AGENT_KEY = "stateway_agent"
 
 
 class DecisionApiRequest(BaseModel):
@@ -156,10 +156,10 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         request = DecisionRequest(
             agent_id=agent,
             tool=params.name,
-            intent=_header(ctx.request, "doris-intent", "unspecified"),
+            intent=_header(ctx.request, "stateway-intent", "unspecified"),
             inputs=inputs,
-            tenant_id=_header(ctx.request, "doris-tenant", "default"),
-            run_id=_header(ctx.request, "doris-run-id", "unknown"),
+            tenant_id=_header(ctx.request, "stateway-tenant", "default"),
+            run_id=_header(ctx.request, "stateway-run-id", "unknown"),
             call_id=str(ctx.request_id or "unknown"),
         )
         try:
@@ -178,7 +178,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 is_error=outcome.is_error,
             )
         try:
-            turn = max(1, int(_header(ctx.request, "doris-turn", "1")))
+            turn = max(1, int(_header(ctx.request, "stateway-turn", "1")))
         except ValueError:
             turn = 1
         deps.telemetry.emit(
@@ -199,7 +199,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         )
         return result
 
-    mcp_server: Server[Any] = Server("doris", on_list_tools=list_tools, on_call_tool=call_tool)
+    mcp_server: Server[Any] = Server("stateway", on_list_tools=list_tools, on_call_tool=call_tool)
     security = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=list(deps.allowed_hosts),

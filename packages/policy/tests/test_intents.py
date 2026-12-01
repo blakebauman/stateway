@@ -3,7 +3,9 @@
 from collections.abc import Sequence
 
 import pytest
-from doris_policy import (
+from hypothesis import given
+from hypothesis import strategies as st
+from stateway_policy import (
     AgentRecord,
     Choice,
     Intent,
@@ -12,8 +14,6 @@ from doris_policy import (
     RuleDecider,
     select_intent,
 )
-from hypothesis import given
-from hypothesis import strategies as st
 
 AGENT = AgentRecord(
     agent_id="docs",

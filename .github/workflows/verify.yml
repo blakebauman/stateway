@@ -41,6 +41,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the service image
-        run: docker build --tag doris-service:ci .
+        run: docker build --tag stateway-service:ci .
       - name: Check the image runs as an unprivileged user
-        run: test "$(docker image inspect doris-service:ci --format '{{.Config.User}}')" = doris
+        run: test "$(docker image inspect stateway-service:ci --format '{{.Config.User}}')" = stateway

@@ -6,11 +6,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
-from doris_gateway import ToolCatalog
-from doris_policy import DecisionLog, Enforcer, PolicyDecisionPoint, load_bundle
-from doris_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 from jwt import PyJWKClient
 from pydantic import BaseModel, ConfigDict, Field
+from stateway_gateway import ToolCatalog
+from stateway_policy import DecisionLog, Enforcer, PolicyDecisionPoint, load_bundle
+from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
 from .app import ServiceDependencies
 from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier
@@ -32,7 +32,7 @@ class AuthConfig(BaseModel):
     header: str = "authorization"
     subject_claim: str = "sub"
     # The name of the environment variable that holds token hashes, not a secret.
-    token_hashes_env: str = "DORIS_SERVICE_TOKEN_HASHES"  # noqa: S105
+    token_hashes_env: str = "STATEWAY_SERVICE_TOKEN_HASHES"  # noqa: S105
 
 
 class ServiceConfig(BaseModel):

@@ -12,7 +12,7 @@ def main() -> None:
     output = (
         Path(args[0])
         if (args := [a for a in sys.argv[1:] if not a.startswith("--")])
-        else Path(tempfile.mkdtemp(prefix="doris-example-"))
+        else Path(tempfile.mkdtemp(prefix="stateway-example-"))
     )
     if "--select-intent" in sys.argv:
         opening = asyncio.run(choose_intent(PROMPT, output))

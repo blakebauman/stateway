@@ -7,7 +7,7 @@
 Waehner argues that typed decision models should replace generation for fixed-choice questions
 [W][W-JEV][W-RAG]. The evidence is mostly vendor-reported, and in the one independent test
 cited, the leading model scored below two LLMs [W-JEV]. That model is hosted-only and
-early-access [W-JEV]. doris has fixed-choice questions too: which permitted intent fits this
+early-access [W-JEV]. stateway has fixed-choice questions too: which permitted intent fits this
 request, and which skill applies.
 
 ## Options

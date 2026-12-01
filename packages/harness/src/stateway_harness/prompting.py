@@ -11,7 +11,7 @@ import unicodedata
 from collections.abc import Sequence
 from string.templatelib import Interpolation, Template
 
-from doris_skills import SkillSummary
+from stateway_skills import SkillSummary
 
 __all__ = ["render", "system_prompt"]
 

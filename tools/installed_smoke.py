@@ -1,6 +1,6 @@
-"""Check installed doris wheels outside the checkout.
+"""Check installed stateway wheels outside the checkout.
 
-Usage: python -I installed_smoke.py doris_harness doris_policy ...
+Usage: python -I installed_smoke.py stateway_harness stateway_policy ...
 
 Each named import package must come from site-packages, ship ``py.typed``, resolve every
 name in ``__all__``, import all of its modules, require Python 3.14 and ship its LICENSE.

@@ -1,13 +1,13 @@
 # Project name
 
-Use `doris` for the project and CLI. Python imports use `doris_*`, distributions
-use `doris-*`, environment variables use `DORIS_*`, and configuration lives in
-`.doris`.
+Use `stateway` for the project and CLI. Python imports use `stateway_*`, distributions
+use `stateway-*`, environment variables use `STATEWAY_*`, and configuration lives in
+`.stateway`.
 
 ## Python module and package organization
 
 - Each distribution lives in `packages/<name>/` with its import package under
-  `src/doris_*/`, a `py.typed` marker, a `README.md`, its own `tests/` directory and
+  `src/stateway_*/`, a `py.typed` marker, a `README.md`, its own `tests/` directory and
   a copy of the root `LICENSE`. `tests/test_repository.py` enforces this layout.
 - Use short, descriptive lowercase module names. Place new code in the package that
   owns its behavior. Treat repeated filename prefixes as a cue to group modules.

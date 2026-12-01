@@ -1,4 +1,4 @@
-"""``doris serve --config PATH``: run the central service."""
+"""``stateway serve --config PATH``: run the central service."""
 
 import argparse
 import sys
@@ -13,7 +13,7 @@ __all__ = ["main"]
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="doris")
+    parser = argparse.ArgumentParser(prog="stateway")
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Run the gateway proxy and decision API")
     serve.add_argument("--config", type=Path, required=True)
@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         app = build_app(dependencies(config))
     except (ConfigurationError, OSError, ValueError) as error:
-        print(f"doris: {error}", file=sys.stderr)
+        print(f"stateway: {error}", file=sys.stderr)
         return 2
     uvicorn.run(
         app,

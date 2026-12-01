@@ -47,7 +47,7 @@
     },
     "EvalEvidence": {
       "additionalProperties": false,
-      "description": "Eval results for one exact skill version. Produced by ``doris-evals``.",
+      "description": "Eval results for one exact skill version. Produced by ``stateway-evals``.",
       "properties": {
         "ablation_win_rate": {
           "anyOf": [
@@ -147,8 +147,8 @@
   "additionalProperties": false,
   "properties": {
     "schema": {
-      "const": "doris.skills.bundle.v1",
-      "default": "doris.skills.bundle.v1",
+      "const": "stateway.skills.bundle.v1",
+      "default": "stateway.skills.bundle.v1",
       "title": "Schema",
       "type": "string"
     },

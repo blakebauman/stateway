@@ -3,7 +3,7 @@
 Regenerate the schemas with `uv run python tools/generate_schemas.py`. The repository test
 fails when they are stale.
 
-## `doris.decision.v1` (audit log)
+## `stateway.decision.v1` (audit log)
 
 Schema: [decision.schema.json](decision.schema.json). Golden fixture:
 [tests/fixtures/decisions.jsonl](../tests/fixtures/decisions.jsonl).
@@ -20,7 +20,7 @@ whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followe
 deletions and reordering are detected. Shadow records share the log and carry
 `mode: "shadow"`; replay ignores them.
 
-## `doris.policy.bundle.v1`
+## `stateway.policy.bundle.v1`
 
 Schema: [policy-bundle.schema.json](policy-bundle.schema.json). A compiled bundle holds the
 Cedar policy text, the approval policy text, the Cedar schema they were validated against,

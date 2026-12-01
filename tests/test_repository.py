@@ -42,7 +42,7 @@ def test_packages_follow_naming_and_layout() -> None:
     for manifest in ROOT.glob("packages/*/pyproject.toml"):
         project = tomllib.loads(manifest.read_text(encoding="utf-8"))["project"]
         name: str = project["name"]
-        assert name.startswith("doris-"), name
+        assert name.startswith("stateway-"), name
         assert project["license"] == "MIT" and project["requires-python"] == ">=3.14"
         package = manifest.parent / "src" / name.replace("-", "_")
         assert (package / "__init__.py").is_file() and (package / "py.typed").is_file()

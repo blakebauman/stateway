@@ -1,4 +1,4 @@
-"""Central doris service: MCP gateway proxy and decision API behind verified identity."""
+"""Central stateway service: MCP gateway proxy and decision API behind verified identity."""
 
 from .app import DecisionApiRequest, ServiceDependencies, build_app
 from .config import AuthConfig, ConfigurationError, ServiceConfig, dependencies, load_config

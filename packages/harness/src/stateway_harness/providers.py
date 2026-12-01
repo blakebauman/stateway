@@ -55,11 +55,13 @@ class RecordedResponse(BaseModel):
 
 
 class Recording(BaseModel):
-    """The ``doris.recording.v1`` offline model recording."""
+    """The ``stateway.recording.v1`` offline model recording."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
-    schema_: Literal["doris.recording.v1"] = Field(default="doris.recording.v1", alias="schema")
+    schema_: Literal["stateway.recording.v1"] = Field(
+        default="stateway.recording.v1", alias="schema"
+    )
     model: str
     responses: tuple[RecordedResponse, ...]
 

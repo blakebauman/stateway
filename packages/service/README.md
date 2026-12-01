@@ -1,7 +1,7 @@
-# doris-service
+# stateway-service
 
-The central doris service. It serves the tool gateway as an MCP proxy and offers a decision
-API, both behind verified caller identity. Run it with `doris serve --config service.toml`,
+The central stateway service. It serves the tool gateway as an MCP proxy and offers a decision
+API, both behind verified caller identity. Run it with `stateway serve --config service.toml`,
 or as the container image built from the repository's `Dockerfile`.
 
 | Route | Auth | Purpose |
@@ -21,17 +21,17 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
      Signature, `exp`, `aud` and `iss` are required, and only asymmetric algorithms are
      accepted. The token is read from `Authorization: Bearer` or from a configured header.
    - `static` mode: bearer tokens for local use. The service holds only their SHA-256 hashes,
-     read from `DORIS_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs.
+     read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs.
 2. `[identities]` maps subjects to registered agents. Unknown subjects get 401.
 
 MCP callers also send:
 
 | Header | Required | Meaning |
 |---|---|---|
-| `doris-intent` | yes | The session intent bound by the calling harness. The model cannot set it. It is checked against the agent's declared intents. |
-| `doris-run-id` | no | Run ID recorded in decisions and traces |
-| `doris-turn` | no | Turn number recorded in traces (default 1) |
-| `doris-tenant` | no | Tenant ID (default `default`) |
+| `stateway-intent` | yes | The session intent bound by the calling harness. The model cannot set it. It is checked against the agent's declared intents. |
+| `stateway-run-id` | no | Run ID recorded in decisions and traces |
+| `stateway-turn` | no | Turn number recorded in traces (default 1) |
+| `stateway-tenant` | no | Tenant ID (default `default`) |
 
 ## Configuration
 
@@ -39,9 +39,9 @@ MCP callers also send:
 policy_bundle = "policy-bundle.json"          # relative to this file
 policy_bundle_digest = "sha256:..."           # the service refuses any other bundle
 catalog = "tool-catalog.json"
-decision_log = "/var/lib/doris/decisions.jsonl"
-trace_log = "/var/lib/doris/trace.jsonl"      # optional
-allowed_hosts = ["doris.internal:*"]          # MCP DNS-rebinding protection
+decision_log = "/var/lib/stateway/decisions.jsonl"
+trace_log = "/var/lib/stateway/trace.jsonl"      # optional
+allowed_hosts = ["stateway.internal:*"]          # MCP DNS-rebinding protection
 approval_timeout_seconds = 300
 
 [servers]
@@ -56,13 +56,13 @@ docs-assistant = ["list_docs", "read_doc", "write_doc"]
 [auth]
 mode = "jwt"
 jwks_url = "https://idp.example.com/certs"
-audience = "doris"
+audience = "stateway"
 issuer = "https://idp.example.com"
 header = "authorization"
 subject_claim = "sub"
 ```
 
 The container image runs as an unprivileged user, reads its configuration from
-`/etc/doris/service.toml`, writes to `/var/lib/doris`, listens on port 8080, and probes
+`/etc/stateway/service.toml`, writes to `/var/lib/stateway`, listens on port 8080, and probes
 `/health`. Escalations use the deny-all approver until a durable approver is configured,
 so actions that require approval are denied.

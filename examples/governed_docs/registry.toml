@@ -23,7 +23,7 @@ version = "1.0.0"
 owner = "docs-team"
 persona = "You are the documentation assistant for the platform team."
 risk_tier = "medium"
-model = "doris-example-model"
+model = "stateway-example-model"
 skills = ["answer-from-docs", "update-docs"]
 
 [[agents.intents]]

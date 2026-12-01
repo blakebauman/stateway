@@ -1,4 +1,4 @@
-# Formats: `doris.recording.v1`
+# Formats: `stateway.recording.v1`
 
 Schema: [recording.schema.json](recording.schema.json). An offline model recording names the
 model and lists responses in order. Each response has an assistant `message` (text and tool

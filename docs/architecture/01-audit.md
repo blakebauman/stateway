@@ -119,7 +119,7 @@ post "#1"; its title says S-1).
 
 ## 5. Fit with the earlier doris code
 
-doris-run starts empty, so this compares the earlier repo's design ideas, not code to reuse.
+This repository starts empty, so this section compares the earlier repo's design ideas, not code to reuse.
 
 | Governance component | Earlier doris idea | How well it fits |
 |---|---|---|

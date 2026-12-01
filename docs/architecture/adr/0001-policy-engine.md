@@ -49,5 +49,5 @@ Shadow mode evaluates a candidate bundle next to the enforced one and records th
   adapter can replace it.
 - Phase 3 starts with a spike to confirm the binding's API for evaluation, schema validation
   and diagnostics. If schema validation isn't exposed, compile-time checks move into
-  `doris-policy`.
+  `stateway-policy`.
 - Open item: identify the binding's maintainer and source repository before production use.

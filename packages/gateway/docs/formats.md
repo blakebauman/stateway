@@ -1,4 +1,4 @@
-# Formats: `doris.gateway.catalog.v1`
+# Formats: `stateway.gateway.catalog.v1`
 
 Schema: [catalog.schema.json](catalog.schema.json). The catalog lists each tool's server,
 MCP descriptor (name, description, input schema), descriptor digest, `enabled`,

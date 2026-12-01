@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from doris_policy import (
+from stateway_policy import (
     Intent,
     PolicyDecisionPoint,
     compile_bundle,
@@ -11,7 +11,7 @@ from doris_policy import (
     read_decisions,
     replay,
 )
-from doris_telemetry import ToolCallTraced, read_jsonl
+from stateway_telemetry import ToolCallTraced, read_jsonl
 
 from examples.governed_docs.run import DOCUMENTS, HERE, PROMPT, choose_intent, run_example
 

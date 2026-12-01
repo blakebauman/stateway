@@ -3,8 +3,8 @@
 import uuid
 from dataclasses import dataclass
 
-from doris_policy import AgentRecord, Decider, IntentBands, IntentSelection, select_intent
-from doris_telemetry import IntentSelected, TraceRecorder
+from stateway_policy import AgentRecord, Decider, IntentBands, IntentSelection, select_intent
+from stateway_telemetry import IntentSelected, TraceRecorder
 
 from .agent import Session
 

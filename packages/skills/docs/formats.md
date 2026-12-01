@@ -1,4 +1,4 @@
-# Formats: SKILL.md and `doris.skills.bundle.v1`
+# Formats: SKILL.md and `stateway.skills.bundle.v1`
 
 ## SKILL.md
 
@@ -15,7 +15,7 @@ frontmatter. Folders may also contain scripts and reference files. Symbolic link
 rejected. Lint warnings (not errors): bodies over 500 lines, no numbered steps, no section
 on errors or recovery.
 
-## `doris.skills.bundle.v1`
+## `stateway.skills.bundle.v1`
 
 Schema: [bundle-manifest.schema.json](bundle-manifest.schema.json). `bundle-manifest.json`
 lists each skill's name, description, version, digest, tier, per-file SHA-256 digests and its

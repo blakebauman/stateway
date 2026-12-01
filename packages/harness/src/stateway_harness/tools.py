@@ -3,9 +3,9 @@
 from collections.abc import Mapping
 from typing import Literal, Protocol
 
-from doris_gateway import Gateway, GatewayDenied
-from doris_skills import SkillBundle, SkillError
 from pydantic import JsonValue, TypeAdapter
+from stateway_gateway import Gateway, GatewayDenied
+from stateway_skills import SkillBundle, SkillError
 
 from .guard import ToolResult
 from .messages import ToolDefinition

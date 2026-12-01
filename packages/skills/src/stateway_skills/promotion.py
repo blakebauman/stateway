@@ -26,7 +26,7 @@ class PromotionError(ValueError):
 
 
 class EvalEvidence(BaseModel):
-    """Eval results for one exact skill version. Produced by ``doris-evals``."""
+    """Eval results for one exact skill version. Produced by ``stateway-evals``."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 

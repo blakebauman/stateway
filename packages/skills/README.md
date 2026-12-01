@@ -1,11 +1,11 @@
-# doris-skills
+# stateway-skills
 
 SKILL.md skills: loading, validation, lint, tiering, eval-gated promotion, and digest-pinned
 bundles for progressive disclosure.
 
 ```python
 from pathlib import Path
-from doris_skills import SkillBundle, build_bundle, load_skill, promote
+from stateway_skills import SkillBundle, build_bundle, load_skill, promote
 
 skill = load_skill(Path("skills/answer-from-docs"))
 record = promote(skill, "domain", approved_by=("docs-lead",))

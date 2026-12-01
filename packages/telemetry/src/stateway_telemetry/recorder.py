@@ -75,7 +75,7 @@ class TraceRecorder:
         agent_id: str | None = None,
     ) -> None:
         self._sinks = tuple(sinks)
-        self._tracer = tracer if tracer is not None else trace.get_tracer("doris")
+        self._tracer = tracer if tracer is not None else trace.get_tracer("stateway")
         self._agent_id = agent_id
         self.dropped = 0
 
@@ -98,7 +98,7 @@ class TraceRecorder:
         name: str
         attributes: dict[str, AttributeValue] = {
             attr.GEN_AI_CONVERSATION_ID: event.run_id,
-            "doris.tenant.id": event.tenant_id,
+            "stateway.tenant.id": event.tenant_id,
         }
         if self._agent_id is not None:
             attributes[attr.GEN_AI_AGENT_ID] = self._agent_id
@@ -120,32 +120,32 @@ class TraceRecorder:
                     attr.GEN_AI_OPERATION_NAME: attr.OPERATION_EXECUTE_TOOL,
                     attr.GEN_AI_TOOL_NAME: event.tool,
                     attr.GEN_AI_TOOL_CALL_ID: event.call_id,
-                    attr.DORIS_DECISION_ID: event.decision_id,
-                    attr.DORIS_DECISION_OUTCOME: event.outcome,
-                    attr.DORIS_DECISION_REASON: event.reason_code,
-                    attr.DORIS_POLICY_IDS: list(event.policy_ids),
+                    attr.STATEWAY_DECISION_ID: event.decision_id,
+                    attr.STATEWAY_DECISION_OUTCOME: event.outcome,
+                    attr.STATEWAY_DECISION_REASON: event.reason_code,
+                    attr.STATEWAY_POLICY_IDS: list(event.policy_ids),
                 }
                 if event.skill is not None and event.skill_version is not None:
-                    attributes[attr.DORIS_SKILL_NAME] = event.skill
-                    attributes[attr.DORIS_SKILL_VERSION] = event.skill_version
+                    attributes[attr.STATEWAY_SKILL_NAME] = event.skill
+                    attributes[attr.STATEWAY_SKILL_VERSION] = event.skill_version
             case SkillLoaded():
                 name = f"load_skill {event.skill}"
                 attributes |= {
-                    attr.DORIS_SKILL_NAME: event.skill,
-                    attr.DORIS_SKILL_VERSION: event.skill_version,
+                    attr.STATEWAY_SKILL_NAME: event.skill,
+                    attr.STATEWAY_SKILL_VERSION: event.skill_version,
                 }
             case RunStarted():
                 name = f"{attr.OPERATION_INVOKE_AGENT} {event.agent_id}"
                 attributes |= {
                     attr.GEN_AI_OPERATION_NAME: attr.OPERATION_INVOKE_AGENT,
                     attr.GEN_AI_REQUEST_MODEL: event.model,
-                    attr.DORIS_INTENT: event.intent,
-                    attr.DORIS_POLICY_BUNDLE: event.policy_bundle_digest,
+                    attr.STATEWAY_INTENT: event.intent,
+                    attr.STATEWAY_POLICY_BUNDLE: event.policy_bundle_digest,
                 }
                 if event.skill_bundle_digest is not None:
-                    attributes[attr.DORIS_SKILL_BUNDLE] = event.skill_bundle_digest
+                    attributes[attr.STATEWAY_SKILL_BUNDLE] = event.skill_bundle_digest
             case _:
-                name = f"doris {event.type}"
+                name = f"stateway {event.type}"
         end = int(event.ts.timestamp() * 1e9)
         start = end - int(timedelta(milliseconds=duration_ms).total_seconds() * 1e9)
         span = self._tracer.start_span(name, attributes=attributes, start_time=start)
@@ -153,6 +153,6 @@ class TraceRecorder:
 
 
 def read_jsonl(path: Path) -> list[TraceEvent]:
-    """Read and validate a ``doris.trace.v1`` JSONL file."""
+    """Read and validate a ``stateway.trace.v1`` JSONL file."""
     with path.open(encoding="utf-8") as stream:
         return [trace_event_adapter.validate_python(json.loads(line)) for line in stream]

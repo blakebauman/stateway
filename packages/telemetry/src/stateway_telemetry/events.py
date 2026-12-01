@@ -1,4 +1,4 @@
-"""The ``doris.trace.v1`` event format.
+"""The ``stateway.trace.v1`` event format.
 
 Events carry identifiers, versions, counts and durations only. No field accepts prompt
 text, model output, tool arguments or tool results, so content cannot reach a trace by
@@ -22,7 +22,7 @@ __all__ = [
     "trace_event_adapter",
 ]
 
-TRACE_SCHEMA: Final = "doris.trace.v1"
+TRACE_SCHEMA: Final = "stateway.trace.v1"
 
 type Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 
@@ -34,7 +34,7 @@ def _now() -> datetime:
 class _Event(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_: Literal["doris.trace.v1"] = Field(default=TRACE_SCHEMA, alias="schema")
+    schema_: Literal["stateway.trace.v1"] = Field(default=TRACE_SCHEMA, alias="schema")
     ts: datetime = Field(default_factory=_now)
     run_id: Identifier
     tenant_id: Identifier = "default"

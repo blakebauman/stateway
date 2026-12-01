@@ -1,4 +1,4 @@
-"""Write the JSON Schema for every versioned doris format, or check them with --check.
+"""Write the JSON Schema for every versioned stateway format, or check them with --check.
 
 Usage: uv run python tools/generate_schemas.py [--check]
 """
@@ -7,12 +7,12 @@ import json
 import sys
 from pathlib import Path
 
-from doris_gateway import CatalogFile
-from doris_harness import Recording
-from doris_policy import DecisionRecord, PolicyBundle, RegistrySnapshot
-from doris_skills import BundleManifest
-from doris_telemetry import trace_event_adapter
 from pydantic import BaseModel
+from stateway_gateway import CatalogFile
+from stateway_harness import Recording
+from stateway_policy import DecisionRecord, PolicyBundle, RegistrySnapshot
+from stateway_skills import BundleManifest
+from stateway_telemetry import trace_event_adapter
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,26 +24,26 @@ def _model(model: type[BaseModel], title: str) -> dict[str, object]:
 def schemas() -> dict[Path, dict[str, object]]:
     return {
         ROOT / "packages/telemetry/docs/trace.schema.json": {
-            "title": "doris.trace.v1",
+            "title": "stateway.trace.v1",
             **trace_event_adapter.json_schema(by_alias=True),
         },
         ROOT / "packages/policy/docs/decision.schema.json": _model(
-            DecisionRecord, "doris.decision.v1"
+            DecisionRecord, "stateway.decision.v1"
         ),
         ROOT / "packages/policy/docs/policy-bundle.schema.json": _model(
-            PolicyBundle, "doris.policy.bundle.v1"
+            PolicyBundle, "stateway.policy.bundle.v1"
         ),
         ROOT / "packages/policy/docs/registry.schema.json": _model(
-            RegistrySnapshot, "doris policy registry snapshot"
+            RegistrySnapshot, "stateway policy registry snapshot"
         ),
         ROOT / "packages/skills/docs/bundle-manifest.schema.json": _model(
-            BundleManifest, "doris.skills.bundle.v1"
+            BundleManifest, "stateway.skills.bundle.v1"
         ),
         ROOT / "packages/gateway/docs/catalog.schema.json": _model(
-            CatalogFile, "doris.gateway.catalog.v1"
+            CatalogFile, "stateway.gateway.catalog.v1"
         ),
         ROOT / "packages/harness/docs/recording.schema.json": _model(
-            Recording, "doris.recording.v1"
+            Recording, "stateway.recording.v1"
         ),
     }
 

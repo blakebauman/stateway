@@ -375,7 +375,7 @@
       "$ref": "#/$defs/RegistrySnapshot"
     },
     "schema": {
-      "default": "doris.policy.bundle.v1",
+      "default": "stateway.policy.bundle.v1",
       "title": "Schema",
       "type": "string"
     },

@@ -118,7 +118,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The ``doris.recording.v1`` offline model recording.",
+  "description": "The ``stateway.recording.v1`` offline model recording.",
   "properties": {
     "model": {
       "title": "Model",
@@ -132,8 +132,8 @@
       "type": "array"
     },
     "schema": {
-      "const": "doris.recording.v1",
-      "default": "doris.recording.v1",
+      "const": "stateway.recording.v1",
+      "default": "stateway.recording.v1",
       "title": "Schema",
       "type": "string"
     }

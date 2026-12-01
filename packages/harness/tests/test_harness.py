@@ -7,7 +7,10 @@ from typing import Literal
 
 import httpx
 import pytest
-from doris_harness import (
+from hypothesis import given
+from hypothesis import strategies as st
+from pydantic import JsonValue, SecretStr
+from stateway_harness import (
     Agent,
     AgentConfig,
     AssistantMessage,
@@ -30,7 +33,7 @@ from doris_harness import (
     complete,
     render,
 )
-from doris_policy import (
+from stateway_policy import (
     AgentRecord,
     DecisionLog,
     Intent,
@@ -42,10 +45,7 @@ from doris_policy import (
     read_decisions,
     verify_decision_log,
 )
-from doris_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
-from hypothesis import given
-from hypothesis import strategies as st
-from pydantic import JsonValue, SecretStr
+from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 CONTENT_MARKER = "PROMPT-CONTENT-MARKER"
 

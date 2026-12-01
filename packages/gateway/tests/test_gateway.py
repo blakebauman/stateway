@@ -5,7 +5,8 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from doris_gateway import (
+from mcp.server.mcpserver import MCPServer
+from stateway_gateway import (
     CatalogError,
     Gateway,
     GatewayDenied,
@@ -14,7 +15,6 @@ from doris_gateway import (
     ToolDescriptor,
     descriptor_digest,
 )
-from mcp.server.mcpserver import MCPServer
 
 SCHEMA = json.loads((Path(__file__).parents[1] / "docs/catalog.schema.json").read_text())
 

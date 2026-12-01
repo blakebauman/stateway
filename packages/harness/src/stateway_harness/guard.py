@@ -4,7 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from doris_policy import (
+from stateway_policy import (
     Approver,
     DecisionLog,
     DecisionLogError,
@@ -67,7 +67,7 @@ class PolicyGuard:
     """Ask the gateway, then the decision point; escalate when required; log, then return.
 
     The decision record is durable before this returns. If anything here fails, the call
-    is denied. The decision logic itself is :class:`doris_policy.Enforcer`, shared with
+    is denied. The decision logic itself is :class:`stateway_policy.Enforcer`, shared with
     the central service.
     """
 

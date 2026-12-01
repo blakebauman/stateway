@@ -11,8 +11,13 @@ import httpx2
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from doris_gateway import ToolCatalog, ToolDescriptor
-from doris_policy import (
+from jwt import PyJWKSet
+from mcp.client.session import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.server.mcpserver import MCPServer
+from mcp.types import TextContent
+from stateway_gateway import ToolCatalog, ToolDescriptor
+from stateway_policy import (
     AgentRecord,
     DecisionLog,
     Enforcer,
@@ -24,7 +29,7 @@ from doris_policy import (
     read_decisions,
     save_bundle,
 )
-from doris_service import (
+from stateway_service import (
     ConfigurationError,
     IdentityMap,
     JwtVerifier,
@@ -35,12 +40,7 @@ from doris_service import (
     hash_token,
     load_config,
 )
-from doris_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
-from jwt import PyJWKSet
-from mcp.client.session import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-from mcp.server.mcpserver import MCPServer
-from mcp.types import TextContent
+from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 BASE = "http://127.0.0.1:8080"
 TOKEN = "docs-agent-token"  # noqa: S105 - test credential
@@ -177,9 +177,9 @@ async def test_mcp_proxy_enforces_intent_and_records_every_call(tmp_path: Path) 
     sink = MemoryTraceSink()
     headers = {
         "authorization": f"Bearer {TOKEN}",
-        "doris-intent": "answer",
-        "doris-run-id": "run-1",
-        "doris-turn": "2",
+        "stateway-intent": "answer",
+        "stateway-run-id": "run-1",
+        "stateway-turn": "2",
     }
     async with running(deps(tmp_path, documents, sink), headers) as http:
         async with mcp_session(http) as session:
@@ -239,9 +239,9 @@ def _keys() -> tuple[rsa.RSAPrivateKey, PyJWKSet]:
 @pytest.mark.asyncio
 async def test_jwt_verifier_requires_signature_audience_issuer_and_expiry() -> None:
     key, keys = _keys()
-    verifier = JwtVerifier(keys, audience="doris", issuer="https://idp.example")
+    verifier = JwtVerifier(keys, audience="stateway", issuer="https://idp.example")
     now = int(time.time())
-    claims = {"sub": "svc:docs", "aud": "doris", "iss": "https://idp.example", "exp": now + 60}
+    claims = {"sub": "svc:docs", "aud": "stateway", "iss": "https://idp.example", "exp": now + 60}
 
     def token(**changes: object) -> dict[str, str]:
         signed = jwt.encode(claims | changes, key, algorithm="RS256", headers={"kid": "k1"})
@@ -280,7 +280,7 @@ docs = ["read_doc"]
 mode = "static"
 """
     (tmp_path / "service.toml").write_text(config_text)
-    env = {"DORIS_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
     service = dependencies(load_config(tmp_path / "service.toml"), env)
     assert service.allowlists == {"docs": frozenset({"read_doc"})}
     with pytest.raises(ConfigurationError, match="token hashes"):

@@ -21,13 +21,13 @@ versioned formats with JSON Schemas, `formats.md` entries and golden fixtures.
 
 ## Decision
 
-1. **`doris.decision.v1`** is the audit record.
+1. **`stateway.decision.v1`** is the audit record.
    - One JSONL line per decision or approval. Each line includes the previous line's SHA-256
      (`prev_hash`) and its own `hash`, so tampering is detectable with `verify()`.
    - The line is written and fsynced **before** the action runs (fail-closed).
    - Segments rotate and are shipped to an object store.
    - It records declared policy inputs only.
-2. **`doris.trace.v1`** is metadata for debugging and cost.
+2. **`stateway.trace.v1`** is metadata for debugging and cost.
    - Run, turn and tool events carrying skill name and version, the bundle digest, usage,
      duration and decision IDs.
    - Exported through OpenTelemetry using the GenAI semantic conventions.

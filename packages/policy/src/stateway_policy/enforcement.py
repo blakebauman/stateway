@@ -1,6 +1,6 @@
 """One enforcement path for every policy enforcement point.
 
-Used by the in-process guard hooks (doris-harness) and the central service (doris-service),
+Used by the in-process guard hooks (stateway-harness) and the central service (stateway-service),
 so both apply the same order: visibility, decision, approval, then a durable audit record.
 """
 

@@ -25,9 +25,9 @@ narrowing what the LLM decides on its own" [W].
 ## Options rejected
 
 - **Uber-style LLM intent derivation (Argus) as the authority:** probabilistic, and it widens
-  the policy it administers. Human review is the load-bearing step, so doris keeps only the
+  the policy it administers. Human review is the load-bearing step, so stateway keeps only the
   review [U-SEC].
-- **Code Mode in Phase 3:** it needs a hardened sandbox [A-CE][CF]. doris keeps tool calls
+- **Code Mode in Phase 3:** it needs a hardened sandbox [A-CE][CF]. stateway keeps tool calls
   as discrete, governed calls. Code Mode stays a later option, behind the same gateway and
   policy point.
 

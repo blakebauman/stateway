@@ -4,9 +4,9 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from doris_harness import RunResult
-from doris_skills import EvalEvidence, Skill
 from pydantic import BaseModel, ConfigDict, Field
+from stateway_harness import RunResult
+from stateway_skills import EvalEvidence, Skill
 
 from .trajectory import TrajectoryGrade, grade_trajectory
 

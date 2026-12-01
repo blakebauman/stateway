@@ -45,8 +45,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -104,8 +104,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -168,8 +168,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -226,8 +226,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -276,8 +276,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -368,8 +368,8 @@
           "$ref": "#/$defs/Identifier"
         },
         "schema": {
-          "const": "doris.trace.v1",
-          "default": "doris.trace.v1",
+          "const": "stateway.trace.v1",
+          "default": "stateway.trace.v1",
           "title": "Schema",
           "type": "string"
         },
@@ -466,5 +466,5 @@
       "$ref": "#/$defs/RunEnded"
     }
   ],
-  "title": "doris.trace.v1"
+  "title": "stateway.trace.v1"
 }

@@ -52,7 +52,7 @@ def main() -> None:
     output = (
         options.output.resolve()
         if options.output
-        else Path(tempfile.mkdtemp(prefix="doris-release-"))
+        else Path(tempfile.mkdtemp(prefix="stateway-release-"))
     )
     if options.output:
         output.mkdir(parents=True, exist_ok=False)

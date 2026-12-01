@@ -31,8 +31,8 @@ class BundleSkill(BaseModel):
 class BundleManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
-    schema_: Literal["doris.skills.bundle.v1"] = Field(
-        default="doris.skills.bundle.v1", alias="schema"
+    schema_: Literal["stateway.skills.bundle.v1"] = Field(
+        default="stateway.skills.bundle.v1", alias="schema"
     )
     skills: tuple[BundleSkill, ...]
 

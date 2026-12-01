@@ -1,4 +1,4 @@
-"""The ``doris.decision.v1`` audit log: append-only, hash-chained, durable before effect."""
+"""The ``stateway.decision.v1`` audit log: append-only, hash-chained, durable before effect."""
 
 import hashlib
 import json
@@ -24,7 +24,7 @@ __all__ = [
     "verify_decision_log",
 ]
 
-DECISION_SCHEMA: Final = "doris.decision.v1"
+DECISION_SCHEMA: Final = "stateway.decision.v1"
 GENESIS_HASH = "sha256:" + "0" * 64
 
 
@@ -35,7 +35,7 @@ class DecisionLogError(Exception):
 class DecisionRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
 
-    schema_: Literal["doris.decision.v1"] = Field(default=DECISION_SCHEMA, alias="schema")
+    schema_: Literal["stateway.decision.v1"] = Field(default=DECISION_SCHEMA, alias="schema")
     sequence: int = Field(ge=0)
     ts: datetime
     request: DecisionRequest

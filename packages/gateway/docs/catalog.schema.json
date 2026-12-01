@@ -94,7 +94,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The persisted ``doris.gateway.catalog.v1`` document.",
+  "description": "The persisted ``stateway.gateway.catalog.v1`` document.",
   "properties": {
     "entries": {
       "items": {
@@ -104,8 +104,8 @@
       "type": "array"
     },
     "schema": {
-      "const": "doris.gateway.catalog.v1",
-      "default": "doris.gateway.catalog.v1",
+      "const": "stateway.gateway.catalog.v1",
+      "default": "stateway.gateway.catalog.v1",
       "title": "Schema",
       "type": "string"
     }

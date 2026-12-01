@@ -1,5 +1,5 @@
 [project]
-name = "doris-gateway"
+name = "stateway-gateway"
 version = "0.0.0"
 description = "MCP tool gateway with disabled-by-default catalog and per-agent allowlists"
 authors = [{ name = "Blake Bauman" }]
@@ -17,4 +17,4 @@ requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/doris_gateway"]
+packages = ["src/stateway_gateway"]

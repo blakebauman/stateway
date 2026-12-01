@@ -191,8 +191,8 @@
       "$ref": "#/$defs/DecisionRequest"
     },
     "schema": {
-      "const": "doris.decision.v1",
-      "default": "doris.decision.v1",
+      "const": "stateway.decision.v1",
+      "default": "stateway.decision.v1",
       "title": "Schema",
       "type": "string"
     },

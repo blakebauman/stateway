@@ -7,8 +7,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from doris_skills import SkillBundle
-from doris_telemetry import (
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from stateway_skills import SkillBundle
+from stateway_telemetry import (
     ModelCallTraced,
     RunEnded,
     RunStarted,
@@ -16,8 +18,6 @@ from doris_telemetry import (
     ToolCallTraced,
     TraceRecorder,
 )
-from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from .guard import Guard, GuardVerdict, ToolCallContext, ToolResult
 from .messages import (

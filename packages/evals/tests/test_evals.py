@@ -4,11 +4,11 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
-from doris_evals import GoldenCase, ablate, grade_trajectory, run_suite, to_evidence
-from doris_harness import GuardVerdict, RunResult, ToolCallRecord, Usage
-from doris_skills import load_skill, promote
 from hypothesis import given
 from hypothesis import strategies as st
+from stateway_evals import GoldenCase, ablate, grade_trajectory, run_suite, to_evidence
+from stateway_harness import GuardVerdict, RunResult, ToolCallRecord, Usage
+from stateway_skills import load_skill, promote
 
 MODES: tuple[Literal["exact", "in_order"], ...] = ("exact", "in_order")
 

@@ -1,4 +1,4 @@
-# doris-harness
+# stateway-harness
 
 The governed agent loop. Each turn it:
 1. offers the model only the tools visible to the agent;
@@ -20,7 +20,7 @@ The governed agent loop. Each turn it:
   built-in `load_skill` tool, which also passes through the guard, to read a skill body.
 - **`Session`:** binds a run to exactly one declared intent.
 - **`open_session()`:** chooses that intent from the request with a `Decider` from
-  `doris-policy`. It returns a session only when the decider is confident enough to bind,
+  `stateway-policy`. It returns a session only when the decider is confident enough to bind,
   and records an `intent_selected` trace event either way. The request text is not recorded.
 - **Prompt composition:** uses PEP 750 template strings. Skill names and descriptions are
   untrusted text from other teams, so each interpolation is flattened to one bounded line.

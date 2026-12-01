@@ -19,12 +19,12 @@ its secure web gateway (Cloudflare docs, checked 2026-11-30).
 |---|---|---|
 | **Library in the harness process, with the same code deployable as a central Streamable HTTP proxy** | No network hop for a single agent. One codebase. The central mode serves many agents and non-Python clients. | Two deployment shapes to test. |
 | Central proxy only | One place to enforce and observe. | Every local run and test needs a service. Adds latency and a failure point even for the offline example. |
-| Managed portal only | Identity, data-loss prevention and logging come built in. | Its policies are per user or per portal, not per agent and *intent*. Vendor-specific. Can't enforce doris's catalog-approval workflow. |
+| Managed portal only | Identity, data-loss prevention and logging come built in. | Its policies are per user or per portal, not per agent and *intent*. Vendor-specific. Can't enforce stateway's catalog-approval workflow. |
 | Hooks only, no gateway | Simplest. | No shared tool catalog, no description-change control, no reuse of allowlists across agents. |
 
 ## Decision
 
-`doris-gateway` exposes `Gateway.visible_tools(agent)` and `Gateway.call(agent, tool, args)`.
+`stateway-gateway` exposes `Gateway.visible_tools(agent)` and `Gateway.call(agent, tool, args)`.
 The harness calls it in-process. The same package runs as a central proxy speaking MCP over
 Streamable HTTP, with `/health` and `/ready` endpoints. In both modes the gateway enforces the
 catalog state (disabled by default, approved description digest) and the per-agent

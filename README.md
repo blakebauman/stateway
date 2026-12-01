@@ -1,6 +1,6 @@
-# doris
+# stateway
 
-doris is a governed agent harness. Agents run in a loop where every tool call passes a policy
+stateway is a governed agent harness. Agents run in a loop where every tool call passes a policy
 enforcement point. That point asks a deterministic decision point (Cedar) whether the call
 fits the session's declared intent, and records the decision in a hash-chained audit log
 *before* the call runs. Traces carry identifiers, versions and decision reasons, never
@@ -12,7 +12,7 @@ Requires Python 3.14 and uv >= 0.11.29.
 
 ```sh
 uv sync --locked
-uv run python -m examples.governed_docs /tmp/doris-example
+uv run python -m examples.governed_docs /tmp/stateway-example
 ```
 
 The example runs one agent with two skills against one MCP server, using a recorded model:
@@ -46,17 +46,17 @@ The output directory contains:
 
 | Package | Role |
 |---|---|
-| [doris-harness](packages/harness/README.md) | Agent loop, model provider protocol (OpenAI-compatible and recorded), progressive skill loading, guard hooks |
-| [doris-policy](packages/policy/README.md) | Policy registry, Cedar decision point, audit log, approvals, shadow mode and replay |
-| [doris-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
-| [doris-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
-| [doris-evals](packages/evals/README.md) | Golden cases, trajectory grading, with/without-skill ablation |
-| [doris-service](packages/service/README.md) | Central mode: MCP gateway proxy and decision API behind verified identity, with `/health` and `/ready`; `doris serve` and a container image |
-| [doris-telemetry](packages/telemetry/README.md) | OpenTelemetry GenAI spans and the content-free `doris.trace.v1` format |
+| [stateway-harness](packages/harness/README.md) | Agent loop, model provider protocol (OpenAI-compatible and recorded), progressive skill loading, guard hooks |
+| [stateway-policy](packages/policy/README.md) | Policy registry, Cedar decision point, audit log, approvals, shadow mode and replay |
+| [stateway-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
+| [stateway-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
+| [stateway-evals](packages/evals/README.md) | Golden cases, trajectory grading, with/without-skill ablation |
+| [stateway-service](packages/service/README.md) | Central mode: MCP gateway proxy and decision API behind verified identity, with `/health` and `/ready`; `stateway serve` and a container image |
+| [stateway-telemetry](packages/telemetry/README.md) | OpenTelemetry GenAI spans and the content-free `stateway.trace.v1` format |
 
 ## Central mode
 
-`docker build -t doris-service .` builds the service image. It serves the tool gateway as an
+`docker build -t stateway-service .` builds the service image. It serves the tool gateway as an
 MCP proxy (`/mcp`) and a decision API (`/v1/decisions`) for many agents. The agent is
 always taken from a verified identity, either a signed token from an identity-aware proxy
 or hashed static tokens for local use, and never from the request. See

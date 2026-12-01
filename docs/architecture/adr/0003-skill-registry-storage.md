@@ -19,7 +19,7 @@ At runtime the harness needs an immutable, verifiable set of skills.
 
 ## Decision
 
-1. `doris-skills build` validates and lints the Git tree and writes
+1. `stateway-skills build` validates and lints the Git tree and writes
    `bundle-manifest.json` (versioned, with a JSON Schema) plus the content files.
 2. Promotion records (tier, eval report digest, approver) live in the manifest.
 3. The harness loads a bundle **by digest only**. Every telemetry event records the skill

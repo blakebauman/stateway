@@ -5,7 +5,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from doris_skills import (
+from stateway_skills import (
     EvalEvidence,
     PromotionError,
     SkillBundle,
