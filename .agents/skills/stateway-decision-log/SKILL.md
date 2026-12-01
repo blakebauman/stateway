@@ -44,6 +44,11 @@ compaction. The local chain alone can't detect a rewrite by someone with write a
 file, so `cross_verify` checks a local log against its shipped segments, catching forged anchors
 over unshipped records and tail truncation.
 
+One shipment per destination runs at a time (`SegmentShipper._shipping`), because uploads and
+checkpoint writes reuse file names. `run` shields an attempt in progress from cancellation:
+its upload runs in a thread that cancelling the task can't stop, so the shutdown `flush` must
+wait for it rather than race it.
+
 `replay` in `replay.py` re-decides enforced records against a candidate bundle and skips shadow
 records. It works only because records hold exactly the declared policy inputs.
 

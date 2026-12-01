@@ -1,6 +1,7 @@
 """Shipping decision-log segments and verifying them in object storage."""
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -139,3 +140,33 @@ async def test_corrupt_checkpoint_falls_back_to_a_safe_rescan(tmp_path: Path) ->
     append(log, 2)
     await SegmentShipper(log.path, store, name="primary").flush()
     assert await verify_segments(store) == 5
+
+
+@pytest.mark.asyncio
+async def test_cancelled_run_never_overlaps_a_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: cancelling ``run`` left its upload thread running, and the shutdown
+    ``flush`` raced it on the same segment and checkpoint files."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    append(log, 4)
+    shipper = SegmentShipper(log.path, FileObjectStore(tmp_path / "store"), name="primary")
+    started, release = threading.Event(), threading.Event()
+    original = FileObjectStore._put
+
+    def slow_put(self: FileObjectStore, key: str, data: bytes) -> None:
+        started.set()
+        release.wait(timeout=5)
+        original(self, key, data)
+
+    monkeypatch.setattr(FileObjectStore, "_put", slow_put)
+    running = asyncio.create_task(shipper.run(interval_seconds=60))
+    await asyncio.to_thread(started.wait, 5)
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    flushing = asyncio.create_task(shipper.flush())
+    await asyncio.sleep(0.05)
+    release.set()
+    await flushing
+    assert shipper.status.shipped_sequence == 3
+    assert await verify_segments(FileObjectStore(tmp_path / "store")) == 4
