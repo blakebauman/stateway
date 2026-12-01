@@ -67,6 +67,10 @@ The architecture, its decisions and the source audit are in
 
 ## Development
 
+Supported platforms: Linux (x86_64 and arm64) and macOS on Apple silicon. Intel Macs are not
+supported, because `cryptography`, which signing and token verification rely on, no longer
+publishes Intel macOS wheels.
+
 ```sh
 uv sync --locked
 uv run ruff check
