@@ -211,7 +211,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         inputs: dict[str, str | int] = {}
         for name, kind in declared.items():
             value = arguments.get(name)
-            if (kind == "string" and isinstance(value, str)) or (
+            if (kind in ("string", "path") and isinstance(value, str)) or (
                 kind == "long" and isinstance(value, int) and not isinstance(value, bool)
             ):
                 inputs[name] = value

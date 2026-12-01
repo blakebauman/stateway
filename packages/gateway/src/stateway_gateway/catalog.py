@@ -18,7 +18,7 @@ __all__ = [
     "descriptor_digest",
 ]
 
-type PolicyInputType = Literal["string", "long"]
+type PolicyInputType = Literal["string", "path", "long"]
 
 
 class CatalogError(ValueError):

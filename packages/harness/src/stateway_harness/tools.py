@@ -14,7 +14,7 @@ __all__ = ["SKILL_TOOL_NAME", "GatewayToolSource", "SkillToolSource", "ToolSourc
 
 SKILL_TOOL_NAME = "load_skill"
 
-type PolicyInputType = Literal["string", "long"]
+type PolicyInputType = Literal["string", "path", "long"]
 
 _JSON_OBJECT: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 

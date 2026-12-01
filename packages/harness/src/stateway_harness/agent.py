@@ -146,7 +146,7 @@ def _policy_inputs(
     inputs: dict[str, str | int] = {}
     for name, kind in declared.items():
         value = arguments.get(name)
-        if kind == "string" and isinstance(value, str):
+        if kind in ("string", "path") and isinstance(value, str):
             inputs[name] = value
         elif kind == "long" and isinstance(value, int) and not isinstance(value, bool):
             inputs[name] = value

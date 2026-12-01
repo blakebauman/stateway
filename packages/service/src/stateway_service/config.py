@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from jwt import PyJWKClient
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from stateway_gateway import ToolCatalog
 from stateway_policy import (
     ApprovalQueue,
@@ -41,6 +41,13 @@ class ConfigurationError(ValueError):
 class AuthConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    @field_validator("jwks_url")
+    @classmethod
+    def _https_only(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("https://"):
+            raise ValueError("jwks_url must use https://")
+        return value
+
     mode: Literal["jwt", "static"]
     jwks_url: str | None = None
     audience: str | None = None
@@ -57,6 +64,13 @@ class ShippingConfig(BaseModel):
     """Where decision-log segments go. Credentials come from the environment."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def _https_only(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("https://"):
+            raise ValueError("endpoint_url must use https://")
+        return value
 
     destination: str
     endpoint_url: str | None = None
@@ -123,8 +137,10 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
         return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
     if not (auth.jwks_url and auth.audience and auth.issuer):
         raise ConfigurationError("JWT auth needs jwks_url, audience and issuer")
+    # Keys are looked up through the JWK set cache, which expires, so a key the identity
+    # provider removes stops verifying within ``lifespan`` seconds.
     return JwtVerifier(
-        PyJWKClient(auth.jwks_url, cache_keys=True),
+        PyJWKClient(auth.jwks_url, cache_keys=False, lifespan=300, timeout=5),
         audience=auth.audience,
         issuer=auth.issuer,
         header=auth.header,

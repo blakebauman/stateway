@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import boto3
 import httpx2
@@ -16,7 +17,7 @@ import pytest
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jwt import PyJWKSet
+from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWKSet
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
@@ -39,12 +40,14 @@ from stateway_policy import (
     verify_segments,
 )
 from stateway_service import (
+    AuthConfig,
     Caller,
     ConfigurationError,
     IdentityMap,
     JwtVerifier,
     S3ObjectStore,
     ServiceDependencies,
+    ShippingConfig,
     StaticTokenVerifier,
     build_app,
     dependencies,
@@ -630,3 +633,55 @@ async def test_each_deployment_serves_exactly_one_tenant(tmp_path: Path) -> None
     assert header.status_code == 403 and in_body.status_code == 422
     (record,) = read_decisions(tmp_path / "acme" / "decisions.jsonl")
     assert record.request.tenant_id == "acme"
+
+
+class _FakeJwks(PyJWKClient):
+    """A JWKS endpoint served from memory, counting fetches."""
+
+    def __init__(self, keys: list[dict[str, object]], **options: Any) -> None:
+        super().__init__("https://idp.invalid/jwks", **options)
+        self.keys = keys
+        self.fetches = 0
+        self.down = False
+
+    def fetch_data(self) -> Any:
+        self.fetches += 1
+        if self.down:
+            raise PyJWKClientConnectionError("endpoint down")
+        data = {"keys": list(self.keys)}
+        if self.jwk_set_cache is not None:
+            self.jwk_set_cache.put(data)
+        return data
+
+
+@pytest.mark.asyncio
+async def test_removed_keys_expire_and_a_down_endpoint_backs_off() -> None:
+    """Regression for the review finding: keys were cached by kid forever."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    client = _FakeJwks(
+        [public | {"kid": "k1"}], cache_keys=False, lifespan=0.01, cooldown_duration=0
+    )
+    verifier = JwtVerifier(client, audience="svc", issuer="iss")
+    claims = {"sub": "svc:docs", "aud": "svc", "iss": "iss", "exp": int(time.time()) + 60}
+    bearer = {"authorization": "Bearer " + jwt.encode(claims, key, "RS256", {"kid": "k1"})}
+    assert await verifier.verify(bearer) == Caller("svc:docs")
+    client.keys = []
+    await asyncio.sleep(0.05)
+    assert await verifier.verify(bearer) is None
+    client.down = True
+    await asyncio.sleep(0.05)
+    assert await verifier.verify(bearer) is None
+    fetches = client.fetches
+    for _ in range(5):
+        assert await verifier.verify(bearer) is None
+    assert client.fetches == fetches  # backing off: no fetch per request
+
+
+def test_endpoint_urls_must_use_https() -> None:
+    with pytest.raises(ValueError, match="https"):
+        AuthConfig(mode="jwt", jwks_url="http://idp/jwks", audience="a", issuer="i")
+    with pytest.raises(ValueError, match="https"):
+        AuthConfig(mode="jwt", jwks_url="file:///etc/passwd", audience="a", issuer="i")
+    with pytest.raises(ValueError, match="https"):
+        ShippingConfig(destination="s3://b/p", endpoint_url="http://storage")
