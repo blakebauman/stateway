@@ -3,11 +3,11 @@
 ## 1. Verdict
 
 **SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1, SR-2, SR-3, SR-4, SR-5, SR-10, SR-11, SR-15 and SR-16 are fixed, and SR-12 is
-partly fixed. Every check passes on `a33a161`; SR-5 was fixed afterwards with its own
-regression tests. The open items are Medium or Low and none qualifies under the freeze. Two of
-them, SR-7 and SR-8, are documented as known limitations in `SECURITY.md`. The most useful
-next step is SR-6 (log verification commands for operators).
+audit, SR-1, SR-2, SR-3, SR-4, SR-5, SR-6, SR-10, SR-11, SR-15 and SR-16 are fixed, and SR-12
+is partly fixed. Every check passes on `a33a161`; SR-5 and SR-6 were fixed afterwards with
+their own regression tests. The open items are Medium or Low and none qualifies under the
+freeze. Two of them, SR-7 and SR-8, are documented as known limitations in `SECURITY.md`. The
+smallest remaining fixes are SR-12 and SR-13.
 
 ## 2. Top five risks
 
@@ -15,9 +15,9 @@ next step is SR-6 (log verification commands for operators).
    documented in `SECURITY.md`).
 2. In central mode the caller picks the intent on every call (SR-8; documented in
    `SECURITY.md`).
-3. Operators can verify the log only from Python (SR-6).
-4. The `cedarpy` binding's provenance is unconfirmed (SR-9).
-5. `auth.mode = "static"` is accepted in any deployment without a warning (SR-13).
+3. The `cedarpy` binding's provenance is unconfirmed (SR-9).
+4. `auth.mode = "static"` is accepted in any deployment without a warning (SR-13).
+5. No automated dependency updates or advisory scanning (SR-14).
 
 ## 3. Scope and verification
 
@@ -69,7 +69,7 @@ Not checked:
 | Verified identity: JWT, static hashes, RFC 8693 delegation | Complete | `identity.py`; `test_service.py::test_jwt_verifier_requires_signature_audience_issuer_and_expiry`, `test_delegated_tokens_carry_the_user_into_decisions_only` | SR-13 |
 | Tenant isolation, one deployment per tenant | Complete | `app.py` `_Identity`, `config.py`; `test_service.py::test_each_deployment_serves_exactly_one_tenant` | — |
 | Kill switch: revoke an agent or tool | Complete | `enforcement.py` `Revocations`; service `[revoked]` reloaded on `SIGHUP` with the bundle and catalog; `test_policy.py::test_revocations_deny_first_and_after_an_approval_wait`, `test_service.py::test_sighup_applies_revocations_without_a_restart` | — |
-| Operator verification of the log | Partial | library functions only (`verify_segments`, `cross_verify`) | No CLI or endpoint (SR-6) |
+| Operator verification of the log | Complete | `stateway verify-log`, `stateway verify-segments` (`cli.py`); `test_service.py::test_operators_verify_the_log_from_the_command_line` | — |
 | Container image | Complete | `Dockerfile`; CI `container` job, `make image-check` | — |
 
 Test doubles (`StaticApprover`, `RecordedProvider`, `MemoryTraceSink`) can't be selected from
@@ -85,7 +85,7 @@ service configuration. `StaticTokenVerifier` can be selected, through `auth.mode
 | SR-3 | Hardening | Medium | `packages/policy/src/stateway_policy/decision_log.py` (`compact`); `enforcement.py` | `compact` held the append lock for the whole rewrite, freezing every request, and each `append` fsynced on the event loop. | Done: compaction holds the lock only to snapshot the file size and, at the end, to copy records appended meanwhile and swap the file. `Enforcer` runs `append` through `asyncio.to_thread`. | Local: `test_compaction.py::test_appends_proceed_and_survive_while_compaction_copies`, `test_policy.py::test_enforcer_appends_off_the_event_loop` | **Fixed** in `0bff72b` | N |
 | SR-4 | Audit integrity | Medium | `packages/policy/src/stateway_policy/decision_log.py` (`_claim`); `packages/service/src/stateway_service/config.py` (`dependencies`) | Two writers on one log file would each continue the chain from their own tail, forking it. | Done: `DecisionLog` takes an exclusive `flock` on `<log>.lock` and holds it until `close()`; a second writer in any process gets `DecisionLogError`. The service opens the log only after every configuration check, so a failed start never holds the lock. | Local: `test_compaction.py::test_one_writer_per_log_across_processes` (checks a separate process) | **Fixed** in `0bff72b` | N |
 | SR-5 | Operations | Medium | `packages/policy/src/stateway_policy/enforcement.py` (`Revocations`); `packages/service/src/stateway_service/config.py` (`_reloader`), `app.py` (`_reload`) | Revoking an agent or tool needed a registry edit, a bundle rebuild, a new pinned digest and a restart. | Done: `[revoked]` agents and tools are denied before policy and again after an approval wait. `SIGHUP` re-reads the config and swaps in the revocations, the digest-checked bundle and the catalog together; a failed reload changes nothing, and `/ready` reports `policy_reload`. | Local: `test_policy.py::test_revocations_deny_first_and_after_an_approval_wait`, `test_service.py::test_sighup_applies_revocations_without_a_restart` | **Fixed** | N |
-| SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py:18` (only `serve`) | Operators can verify the log only by writing Python against `verify_segments` and `cross_verify`. | Add `stateway verify-log` and `stateway verify-segments` commands. | Local (code) | Open | N |
+| SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py` (`verify-log`, `verify-segments`) | Operators could verify the log only by writing Python against `verify_segments` and `cross_verify`. | Done: `stateway verify-log --config` checks the local chain and cross-checks it against every shipped copy; `stateway verify-segments` checks a shipped copy from storage alone. Both print JSON, exit 0, 1 or 2, take no lock, and ignore a last line still being written. | Local: `test_service.py::test_operators_verify_the_log_from_the_command_line` | **Fixed** | N |
 | SR-7 | Audit integrity | Medium | `packages/service/src/stateway_service/storage.py:37` | Segments can be overwritten by anyone with write access to the bucket. `cross_verify` catches a local mismatch, but storage alone can't prove a segment wasn't replaced together with its successors. | Document write-once storage (S3 Object Lock in compliance mode, or an equivalent retention lock) as required for production. Consider conditional puts (`If-None-Match: *`). | Unverified | Open; documented as a known limitation in `SECURITY.md` | N |
 | SR-8 | Policy | Medium | `app.py:12`, `:245` | In central mode the caller picks the intent on every call through `stateway-intent`, so intent binding and the confidence bands are enforced only on the client. | Bind the intent per run on the server, for example from a token claim, or document this as a trust assumption in the service README. | Local (code) | Open; documented as a known limitation in `SECURITY.md` | N |
 | SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml:11`; `ROADMAP.md` | The maintainer and source of `cedarpy` are still unconfirmed (ADR-0001). | Confirm provenance, or build a stateway-owned binding over the upstream Cedar Rust crate. | Unverified | Open | N |

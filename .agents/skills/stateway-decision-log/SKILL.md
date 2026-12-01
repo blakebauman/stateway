@@ -42,7 +42,9 @@ checkpoint can produce overlapping segments; `verify_segments` accepts an overla
 records are byte-identical. Keep the shipper correct when the local file is rewritten by
 compaction. The local chain alone can't detect a rewrite by someone with write access to the
 file, so `cross_verify` checks a local log against its shipped segments, catching forged anchors
-over unshipped records and tail truncation.
+over unshipped records and tail truncation. Operators run these through
+`stateway verify-log` and `stateway verify-segments` (`packages/service/src/stateway_service/cli.py`);
+keep those read-only and lock-free so they work against a live log.
 
 One shipment per destination runs at a time (`SegmentShipper._shipping`), because uploads and
 checkpoint writes reuse file names. `run` shields an attempt in progress from cancellation:

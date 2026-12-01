@@ -44,7 +44,8 @@ print(decision.explain())
   IDs of the policies that decided it. Unknown agents, intents, tools or inputs are denied,
   and so is any evaluation error.
 - **Audit log:** `DecisionLog.append()` fsyncs a hash-chained record before returning.
-  `verify_decision_log()` detects edits, deletions and reordering.
+  `verify_decision_log()` detects edits, deletions and reordering. It ignores a last line
+  without its newline, a write still in progress, so it can check a live log.
 - **Revocations:** `Enforcer(revocations=Revocations(agents=..., tools=...))` denies listed
   agents and tools before policy, as `revoked_agent` or `revoked_tool`, and again after an
   approval wait. Assign `enforcer.revocations` or `enforcer.pdp` to change them at runtime.

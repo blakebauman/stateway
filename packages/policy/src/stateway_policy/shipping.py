@@ -17,7 +17,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from .decision_log import ANCHOR_SCHEMA, DecisionLogError, verify_decision_lines
+from .decision_log import (
+    ANCHOR_SCHEMA,
+    DecisionLogError,
+    acknowledged_lines,
+    verify_decision_lines,
+)
 
 __all__ = [
     "FileObjectStore",
@@ -301,7 +306,7 @@ async def cross_verify(
     """
     shipped = await _segment_lines(store, prefix, log_id)
     verify_decision_lines(shipped)
-    local = await asyncio.to_thread(lambda: log_path.read_text(encoding="utf-8").splitlines())
+    local = await asyncio.to_thread(acknowledged_lines, log_path)
     verify_decision_lines(local)
     start = 0
     if local:

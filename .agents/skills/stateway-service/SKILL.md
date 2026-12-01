@@ -36,6 +36,11 @@ builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[rev
 three in. Any failure keeps the current state. Add a setting to `_RELOADED` only if swapping it
 at runtime is safe.
 
+`stateway verify-log` and `stateway verify-segments` in `cli.py` only read and take no lock.
+They reuse `shipping_destinations` from `config.py`, which also builds the shippers, so a
+verified destination is always the one the service ships to. Exit codes are part of the
+contract: 0 verified, 1 a check failed, 2 unusable arguments or config.
+
 `/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
 shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
 every shipper and compacts shipped records. The optional replica is off unless

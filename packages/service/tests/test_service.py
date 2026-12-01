@@ -942,3 +942,49 @@ async def test_sighup_applies_revocations_without_a_restart(
     assert "Restart to apply changes to: port" in caplog.text
     codes = [r.decision.reason_code for r in read_decisions(tmp_path / "logs/decisions.jsonl")]
     assert codes == ["permitted", "revoked_agent", "revoked_agent", "permitted"]
+
+
+@pytest.mark.asyncio
+async def test_operators_verify_the_log_from_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Regression for SR-6: verifying the log needed Python against the library."""
+    from stateway_service import cli
+
+    path = shipping_config(tmp_path, tmp_path / "bucket")
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    service = dependencies(load_config(path), env)
+    body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+    verify_log = ["verify-log", "--config", str(path)]
+    verify_segments = ["verify-segments", f"file://{tmp_path / 'bucket'}", "--log-id", "node-1"]
+
+    async def run(argv: list[str]) -> tuple[int, dict[str, Any]]:
+        capsys.readouterr()
+        code = await asyncio.to_thread(cli.main, argv)
+        out = capsys.readouterr().out
+        return code, json.loads(out) if out else {}
+
+    async with running(service, {"authorization": f"Bearer {TOKEN}"}) as http:
+        for _ in range(3):
+            assert (await http.post("/v1/decisions", json=body)).status_code == 200
+        live_code, live = await run(verify_log)
+    assert live_code == 0, "verify-log must work while the service holds the log"
+    assert live["local"] == {"ok": True, "records": 3}
+    assert live["primary"]["ok"] is True, "a lagging shipped copy is a valid prefix"
+
+    code, report = await run(verify_log)
+    assert code == 0 and report["primary"] == {"ok": True, "records": 3}
+    log = tmp_path / "logs" / "decisions.jsonl"
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write('{"partial": ')
+    code, report = await run(verify_log)
+    assert code == 0 and report["local"] == {"ok": True, "records": 3}
+
+    assert await run(verify_segments) == (0, {"segments": {"ok": True, "records": 3}})
+    segment = sorted((tmp_path / "bucket").rglob("*.jsonl"))[0]
+    segment.write_text(segment.read_text().replace('"read_doc"', '"write_doc"', 1))
+    code, report = await run(verify_segments)
+    assert code == 1 and report["segments"]["ok"] is False
+    code, report = await run(verify_log)
+    assert code == 1 and report["local"]["ok"] and not report["primary"]["ok"]
+    assert await asyncio.to_thread(cli.main, ["verify-log", "--config", "missing.toml"]) == 2
