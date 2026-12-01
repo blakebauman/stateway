@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
-from stateway_harness import RunResult
+from stateway_harness import SKILL_TOOL_NAME, RunResult
 from stateway_skills import EvalEvidence, Skill
 
 from .trajectory import TrajectoryGrade, grade_trajectory
@@ -62,7 +62,11 @@ class SuiteReport(BaseModel):
 
 
 def _grade(case: GoldenCase, run: RunResult) -> CaseResult:
-    actual = [record.tool for record in run.tool_calls if record.executed]
+    # Loading a skill is how the run with the skill gets its instructions, not a step of the
+    # task, so it doesn't count against the trajectory or the number of calls. Counting it
+    # would make every skill lose an ablation to a model that already does the task.
+    task_calls = [record for record in run.tool_calls if record.tool != SKILL_TOOL_NAME]
+    actual = [record.tool for record in task_calls if record.executed]
     trajectory = grade_trajectory(case.expected_tools, actual, mode=case.mode)
     failures: list[str] = []
     if run.end_reason != "completed":
@@ -79,7 +83,7 @@ def _grade(case: GoldenCase, run: RunResult) -> CaseResult:
         case_id=case.id,
         passed=not failures,
         trajectory=trajectory,
-        tool_calls=len(run.tool_calls),
+        tool_calls=len(task_calls),
         tool_errors=sum(record.is_error for record in run.tool_calls),
         failures=tuple(failures),
     )

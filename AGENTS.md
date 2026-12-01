@@ -70,7 +70,8 @@ make release        # isolated build and install check
 `build/example`, and `make image-check` builds the service image and checks its user.
 `make serve` runs central mode locally in Docker (`deploy/local/compose.yaml`, provisioned by
 `tools/local_service.py` into `build/local/`), `make agent` runs the example agent against it
-with a real model (`examples/governed_docs/central.py`), `make approvals` acts as the approver,
+with a real model (`examples/governed_docs/central.py`), `make eval` evaluates the example skill
+with a real model (`examples/governed_docs/evals.py`), `make approvals` acts as the approver,
 `make token` mints local JWTs
 (`tools/local_token.py`), and `make serve-stop` stops it.
 `make audit` checks every locked dependency against known advisories; it queries PyPI, and CI

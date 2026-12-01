@@ -10,7 +10,7 @@ ARGS ?=
 .DEFAULT_GOAL := help
 .PHONY: help sync fix format lint format-check typecheck test schemas release check \
 	audit provenance example image image-check local serve serve-stop token agent \
-	approvals clean
+	approvals eval clean
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -76,6 +76,11 @@ agent: ## Run the example agent on the local stack: INTENT= MODEL= PROMPT= [AS_U
 		$(if $(AS_USER),--user '$(AS_USER)'))" \
 		$(RUN) python -m examples.governed_docs.central --intent '$(INTENT)' \
 		--model '$(MODEL)' "$(PROMPT)"
+
+eval: ## Evaluate the example skill with a real model: MODEL= [REPORT=report.json]
+	@if [ -z "$(MODEL)" ]; then echo 'Usage: make eval MODEL=qwen3.6:27b [REPORT=report.json]'; exit 2; fi
+	$(RUN) python -m examples.governed_docs.evals --model '$(MODEL)' \
+		$(if $(REPORT),--out '$(REPORT)')
 
 approvals: ## Act as the local approver: ARGS="list" or ARGS="approve ID --reason ..."
 	@STATEWAY_TOKEN="$$($(RUN) python -m tools.local_token --approver)" \
