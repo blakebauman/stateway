@@ -10,7 +10,8 @@ FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd3190
 COPY --from=uv /uv /bin/uv
 WORKDIR /src
 COPY . .
-RUN for package in stateway-telemetry stateway-policy stateway-gateway stateway-service; do \
+RUN for package in stateway-telemetry stateway-policy stateway-skills stateway-gateway \
+        stateway-service; do \
         uv build --wheel --package "$package" --out-dir /dist || exit 1; \
     done \
     && uv export --locked --no-dev --no-emit-workspace --no-editable --package stateway-service \

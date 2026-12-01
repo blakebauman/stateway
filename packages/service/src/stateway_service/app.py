@@ -40,6 +40,7 @@ from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
 from stateway_policy import (
+    SKILL_TOOL,
     ApprovalConflict,
     ApprovalQueue,
     DecisionLogError,
@@ -49,6 +50,7 @@ from stateway_policy import (
     Revocations,
     SegmentShipper,
 )
+from stateway_skills import SkillBundle, SkillError
 from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
 
 from .identity import IdentityMap, IdentityVerifier
@@ -119,6 +121,8 @@ class ServiceDependencies:
     """Largest request body accepted on any route, including ``/mcp``."""
     discovery_interval_seconds: float | None = 300
     """Re-check upstream tools against the approved catalog this often. None disables."""
+    skills: SkillBundle | None = None
+    """A verified skill bundle. Agents with assigned skills then see ``load_skill``."""
     require_bound_intent: bool = False
     """Reject agent tokens that don't carry the session intent (``auth.intent_claim``)."""
     reload: Callable[[], PolicyState] | None = None
@@ -278,6 +282,44 @@ async def _too_large(scope: Scope, receive: Receive, send: Send) -> None:
     await JSONResponse({"error": "body_too_large"}, status_code=413)(scope, receive, send)
 
 
+_SKILL_SCHEMA: dict[str, JsonValue] = {
+    "type": "object",
+    "properties": {"skill": {"type": "string", "minLength": 1, "maxLength": 64}},
+    "required": ["skill"],
+    "additionalProperties": False,
+}
+
+
+def _one_line(text: str, limit: int = 200) -> str:
+    """Skill descriptions come from other teams: keep each to one bounded line."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def _skill_tool(skills: SkillBundle, assigned: tuple[str, ...]) -> types.Tool | None:
+    summaries = skills.summaries(assigned)
+    if not summaries:
+        return None
+    listing = "\n".join(f"- {_one_line(s.name, 64)}: {_one_line(s.description)}" for s in summaries)
+    return types.Tool(
+        name=SKILL_TOOL,
+        description=f"Load the full instructions for one of these skills:\n{listing}",
+        input_schema=_SKILL_SCHEMA,
+    )
+
+
+def _skill_result(skills: SkillBundle, name: object) -> types.CallToolResult:
+    if not isinstance(name, str):
+        return _error("load_skill needs a skill name")
+    try:
+        body = skills.body(name)
+    except (SkillError, OSError) as error:
+        # The detail can name files on this host; it goes to the operator's log only.
+        _log.warning("Skill %r could not be served: %s", name[:64], error)
+        return _error("Skill unavailable")
+    return types.CallToolResult(content=[types.TextContent(type="text", text=body)])
+
+
 def _error(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
@@ -302,16 +344,20 @@ def build_app(deps: ServiceDependencies) -> Starlette:
     ) -> types.ListToolsResult:
         agent = _agent(ctx.request)
         visible = gateway.visible_tools(agent) if agent is not None else []
-        return types.ListToolsResult(
-            tools=[
-                types.Tool(
-                    name=entry.name,
-                    description=entry.descriptor.description,
-                    input_schema=dict(entry.descriptor.input_schema),
-                )
-                for entry in visible
-            ]
-        )
+        tools = [
+            types.Tool(
+                name=entry.name,
+                description=entry.descriptor.description,
+                input_schema=dict(entry.descriptor.input_schema),
+            )
+            for entry in visible
+        ]
+        record = deps.enforcer.pdp.bundle.registry.agent(agent) if agent is not None else None
+        if deps.skills is not None and record is not None and record.skills:
+            skill_tool = _skill_tool(deps.skills, record.skills)
+            if skill_tool is not None:
+                tools.append(skill_tool)
+        return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         started = monotonic()
@@ -319,18 +365,26 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if agent is None:
             return _error("Unauthenticated")
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
-        entry = gateway.catalog.get(params.name)
+        # load_skill is served from the skill bundle, not an upstream; policy decides which
+        # skills an agent may load.
+        skill_call = deps.skills is not None and params.name == SKILL_TOOL
+        entry = None if skill_call else gateway.catalog.get(params.name)
         # Visibility first: a hidden tool's schema is never consulted, so its parameters
         # cannot be learned from validation errors.
-        rejection: tuple[str, str] | None = gateway.denial(agent, params.name)
+        rejection: tuple[str, str] | None = (
+            None if skill_call else gateway.denial(agent, params.name)
+        )
+        schema = _SKILL_SCHEMA if skill_call else entry.descriptor.input_schema if entry else None
         errors: list[str] = []
-        if rejection is None and entry is not None:
-            validator = Draft202012Validator(entry.descriptor.input_schema)
+        if rejection is None and schema is not None:
+            validator = Draft202012Validator(schema)
             errors = [e.message for e in validator.iter_errors(arguments)][:10]
             if errors:
                 # Recorded with a generic reason: validation messages can echo argument values.
                 rejection = ("invalid_arguments", "Arguments do not match the tool schema")
-        declared = entry.policy_inputs if entry is not None else {}
+        declared: Mapping[str, str] = (
+            {"skill": "string"} if skill_call else entry.policy_inputs if entry else {}
+        )
         inputs: dict[str, str | int] = {}
         for name, kind in declared.items():
             value = arguments.get(name)
@@ -362,7 +416,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         result = _error(
             f"Denied: {enforcement.explain()}{detail} (decision {enforcement.decision.decision_id})"
         )
-        if enforcement.allowed:
+        if enforcement.allowed and skill_call and deps.skills is not None:
+            result = _skill_result(deps.skills, arguments.get("skill"))
+        elif enforcement.allowed:
             outcome = await gateway.call(agent, params.name, arguments)
             result = types.CallToolResult(
                 content=[types.TextContent(type="text", text=outcome.text)],

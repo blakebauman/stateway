@@ -1628,6 +1628,7 @@ dependencies = [
     { name = "starlette" },
     { name = "stateway-gateway" },
     { name = "stateway-policy" },
+    { name = "stateway-skills" },
     { name = "stateway-telemetry" },
     { name = "uvicorn" },
 ]
@@ -1642,6 +1643,7 @@ requires-dist = [
     { name = "starlette", specifier = "==1.10.0" },
     { name = "stateway-gateway", editable = "packages/gateway" },
     { name = "stateway-policy", editable = "packages/policy" },
+    { name = "stateway-skills", editable = "packages/skills" },
     { name = "stateway-telemetry", editable = "packages/telemetry" },
     { name = "uvicorn", specifier = "==0.55.0" },
 ]

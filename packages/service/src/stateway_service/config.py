@@ -23,6 +23,7 @@ from stateway_policy import (
     SegmentShipper,
     load_bundle,
 )
+from stateway_skills import SkillBundle, SkillError, load_public_key
 from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
 from .app import PolicyState, ServiceDependencies
@@ -36,6 +37,7 @@ __all__ = [
     "RevokedConfig",
     "ServiceConfig",
     "ShippingConfig",
+    "SkillsConfig",
     "dependencies",
     "load_config",
     "shipping_destinations",
@@ -47,6 +49,18 @@ _log = logging.getLogger(__name__)
 
 class ConfigurationError(ValueError):
     pass
+
+
+class SkillsConfig(BaseModel):
+    """A skill bundle to serve through ``load_skill``. It must be trusted by a pinned digest,
+    a signature from a trusted key, or both; otherwise the service doesn't start."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    bundle: Path
+    bundle_digest: str | None = None
+    trusted_keys: dict[str, Path] = Field(default_factory=dict)
+    """Signing key IDs mapped to Ed25519 public key files (PEM)."""
 
 
 class RevokedConfig(BaseModel):
@@ -145,6 +159,7 @@ class ServiceConfig(BaseModel):
     approvers: dict[str, str] = Field(default_factory=dict)
     shipping: ShippingConfig | None = None
     revoked: RevokedConfig = RevokedConfig()
+    skills: SkillsConfig | None = None
     auth: AuthConfig
 
 
@@ -162,6 +177,15 @@ def load_config(path: Path) -> ServiceConfig:
     for key in ("policy_bundle", "catalog", "decision_log", "trace_log", "approvals_db"):
         if key in data and not Path(data[key]).is_absolute():
             data[key] = str(base / data[key])
+    skills = data.get("skills")
+    if isinstance(skills, dict):
+        if "bundle" in skills and not Path(skills["bundle"]).is_absolute():
+            skills["bundle"] = str(base / skills["bundle"])
+        keys = skills.get("trusted_keys")
+        if isinstance(keys, dict):
+            for key_id, key_path in keys.items():
+                if not Path(key_path).is_absolute():
+                    keys[key_id] = str(base / key_path)
     auth = data.get("auth")
     if isinstance(auth, dict) and "jwks_file" in auth and not Path(auth["jwks_file"]).is_absolute():
         auth["jwks_file"] = str(base / auth["jwks_file"])
@@ -228,6 +252,7 @@ def dependencies(
     sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
     shippers = _shippers(config, env)
     verifier = _verifier(config.auth, env, config.tenant_id)
+    skills = _skill_bundle(config.skills) if config.skills is not None else None
     # Open the log last: it takes the single-writer lock, which a failed start must not hold.
     log = DecisionLog(config.decision_log)
     return ServiceDependencies(
@@ -246,6 +271,7 @@ def dependencies(
         discovery_interval_seconds=config.discovery_interval_seconds,
         max_request_bytes=config.max_request_bytes,
         require_bound_intent=config.auth.intent_claim is not None,
+        skills=skills,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
         verifier=verifier,
@@ -261,6 +287,16 @@ def dependencies(
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _skill_bundle(config: SkillsConfig) -> SkillBundle:
+    try:
+        keys = {key_id: load_public_key(path) for key_id, path in config.trusted_keys.items()}
+        return SkillBundle.load(
+            config.bundle, expected_digest=config.bundle_digest, trusted_keys=keys or None
+        )
+    except (SkillError, OSError, ValueError) as error:
+        raise ConfigurationError(f"Skill bundle: {error}") from None
 
 
 def _policy_state(config: ServiceConfig) -> PolicyState:

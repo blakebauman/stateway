@@ -33,7 +33,8 @@ The governed agent loop. Each turn it:
   approval when needed, and returns its decision with each result, so traces and
   `RunResult` show what it decided. The token identifies the agent (and any delegated user),
   and the session's intent and run ID are sent as headers. Only the service's tools can be
-  called; skills aren't loaded in central mode.
+  called. Skills come from the service as well: it offers `load_skill` for the agent's
+  assigned skills, so don't give the agent a local skill bundle in central mode.
 
   ```python
   async with CentralService("http://127.0.0.1:8080", token=token, session=session) as central:
