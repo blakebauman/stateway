@@ -14,6 +14,13 @@ the verified `on_behalf_of` user when there is one, tenant, run and call IDs), `
 version and digest, `mode` of `enforce` or `shadow`), `final_outcome` (`allow` or `deny`
 after any approval), `approval`, `prev_hash` and `hash`.
 
+`request` holds only what may be recorded. `Enforcer` keeps only the inputs the tool declares
+and denies a call that supplied others (`invalid_policy_input`); the reason names an
+undeclared input only when it looks like an input name. `agent_id`, `tool`, `intent`,
+`tenant_id`, `run_id` and `call_id` are kept when they are 1 to 128 characters from
+`A-Za-z0-9._:@/+=-`; any other value is recorded as `sha256:` plus the first 32 hex digits of
+its SHA-256, which no registered name matches, so the call is denied.
+
 `hash` is `sha256:` plus the SHA-256 of the record's canonical JSON (sorted keys, no
 whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followed by 64 zeros.
 `verify_decision_log()` checks sequence numbers, the chain and every hash, so edits,

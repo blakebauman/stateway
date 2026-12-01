@@ -1,8 +1,9 @@
 """The policy decision point: deterministic, fail-closed, explainable."""
 
 import posixpath
+import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,7 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from .cedar import CedarEngine, EngineRequest, PolicyBundle, PolicyEngine
 from .registry import SKILL_TOOL
 
-__all__ = ["Decision", "DecisionRequest", "Outcome", "PolicyDecisionPoint"]
+__all__ = [
+    "Decision",
+    "DecisionRequest",
+    "Outcome",
+    "PolicyDecisionPoint",
+    "undeclared_inputs_reason",
+]
 
 type Outcome = Literal["allow", "deny", "escalate"]
 type InputValue = Annotated[str, Field(max_length=4096)] | int
@@ -178,7 +185,7 @@ class PolicyDecisionPoint:
 
 def _input_problem(declared: Mapping[str, str], supplied: Mapping[str, str | int]) -> str | None:
     if extra := set(supplied) - set(declared):
-        return f"Undeclared policy inputs: {sorted(extra)}"
+        return undeclared_inputs_reason(extra)
     for name, kind in declared.items():
         if name not in supplied:
             return f"Missing policy input {name!r}"
@@ -204,3 +211,18 @@ def _canonical_path(value: str) -> bool:
         and value != "."
         and ".." not in value.split("/")
     )
+
+
+_INPUT_NAME = re.compile(r"^[a-z][a-z0-9_]*(?:[-.][a-z0-9_]+)*$")
+
+
+def undeclared_inputs_reason(names: Iterable[str]) -> str:
+    """Name undeclared inputs only when they look like input names, so the reason never
+    echoes caller-controlled text."""
+    names = sorted(set(names))
+    shown = [name for name in names if len(name) <= 64 and _INPUT_NAME.fullmatch(name)][:10]
+    hidden = len(names) - len(shown)
+    detail = ", ".join(shown)
+    if hidden:
+        detail = f"{detail} and {hidden} more" if detail else f"{hidden} unnamed"
+    return f"Undeclared policy inputs: {detail}"

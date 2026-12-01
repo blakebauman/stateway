@@ -778,3 +778,24 @@ async def test_oversized_bodies_are_rejected(tmp_path: Path) -> None:
         huge = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a" * 70_000}}
         response = await http.post("/v1/decisions", json=huge)
     assert response.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_caller_text_never_reaches_the_decision_log(tmp_path: Path) -> None:
+    """Regression for SR-1: undeclared inputs and oversized headers are not recorded."""
+    secret = "IGNORE PREVIOUS INSTRUCTIONS " * 50
+    api_headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(await deps(tmp_path, {"a.md": "A"}, MemoryTraceSink()), api_headers) as http:
+        smuggled = await http.post(
+            "/v1/decisions",
+            json={"tool": "read_doc", "intent": "answer", "inputs": {"path": "a", "note": secret}},
+        )
+        http.headers.update({"stateway-intent": secret, "stateway-run-id": secret})
+        async with mcp_session(http) as session:
+            await session.call_tool("read_doc", {"path": "a.md"})
+    assert smuggled.json()["decision"]["reason_code"] == "invalid_policy_input"
+    assert "IGNORE" not in (tmp_path / "decisions.jsonl").read_text(encoding="utf-8")
+    api, mcp = read_decisions(tmp_path / "decisions.jsonl")
+    assert api.request.inputs == {"path": "a"}
+    assert mcp.decision.reason_code == "intent_not_permitted"
+    assert mcp.request.intent.startswith("sha256:") and mcp.request.run_id.startswith("sha256:")
