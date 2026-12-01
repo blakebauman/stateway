@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import jsonschema
@@ -24,15 +25,18 @@ from stateway_policy import (
     Intent,
     MaxValue,
     OrgPolicy,
+    PolicyBundle,
     PolicyDecisionPoint,
     PolicyRegistryError,
     RegistrySnapshot,
     StaticApprover,
     ToolPolicySpec,
     compile_bundle,
+    load_bundle,
     read_decisions,
     replay,
     request_approval,
+    save_bundle,
     verify_decision_log,
 )
 
@@ -329,3 +333,64 @@ def test_org_delegation_applies_to_every_agent_and_action() -> None:
     assert pdp.decide(anonymous).policy_ids == ("org/delegation",)
     with_user = anonymous.model_copy(update={"on_behalf_of": "anyone"})
     assert pdp.decide(with_user).reason_code == "permitted"
+
+
+def test_tampered_bundle_content_cannot_load_under_its_pinned_digest(tmp_path: Path) -> None:
+    """Regression for the review finding: the pin used to compare an unverified field."""
+    bundle = compile_bundle(snapshot())
+    save_bundle(bundle, tmp_path / "bundle.json")
+    data = json.loads((tmp_path / "bundle.json").read_text())
+    data["policies"] = "permit(principal, action, resource);\n"
+    (tmp_path / "bundle.json").write_text(json.dumps(data))
+    with pytest.raises(ValidationError, match="does not match its digest"):
+        load_bundle(tmp_path / "bundle.json", expected_digest=bundle.digest)
+    assert load_bundle(_saved(bundle, tmp_path), expected_digest=bundle.digest) == bundle
+
+
+def _saved(bundle: PolicyBundle, tmp_path: Path) -> Path:
+    save_bundle(bundle, tmp_path / "clean.json")
+    return tmp_path / "clean.json"
+
+
+def test_failed_fsync_or_short_write_leaves_the_chain_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression for the review finding: a failed append used to break the chain."""
+    path = _log_with(tmp_path, 1)
+    log = DecisionLog(path)
+    pdp = PolicyDecisionPoint(compile_bundle(snapshot()))
+    request = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"}
+    )
+    real_fsync, real_write = os.fsync, os.write
+    calls = {"fsync": 0}
+
+    def failing_fsync(fd: int) -> None:
+        calls["fsync"] += 1
+        if calls["fsync"] == 1:
+            raise OSError(5, "I/O error")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    with pytest.raises(DecisionLogError):
+        log.append(request, pdp.decide(request), final_outcome="allow")
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    monkeypatch.setattr(os, "write", lambda fd, data: real_write(fd, bytes(data)[:10]) and 0)
+    with pytest.raises(DecisionLogError):
+        log.append(request, pdp.decide(request), final_outcome="allow")
+    monkeypatch.setattr(os, "write", real_write)
+    log.append(request, pdp.decide(request), final_outcome="allow")
+    assert verify_decision_log(path) == 2
+
+
+def test_partial_last_line_from_a_crash_is_trimmed_at_startup(tmp_path: Path) -> None:
+    path = _log_with(tmp_path, 2)
+    with path.open("ab") as stream:
+        stream.write(b'{"schema":"stateway.decision.v1","sequ')
+    log = DecisionLog(path)
+    pdp = PolicyDecisionPoint(compile_bundle(snapshot()))
+    request = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"}
+    )
+    log.append(request, pdp.decide(request), final_outcome="allow")
+    assert verify_decision_log(path) == 3

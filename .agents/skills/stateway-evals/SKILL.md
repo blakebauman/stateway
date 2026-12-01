@@ -1,0 +1,26 @@
+---
+name: stateway-evals
+description: Change stateway golden cases, trajectory grading, with/without-skill ablation or the eval evidence that gates skill promotion and model-backed deciders.
+---
+
+# Evals
+
+`GoldenCase` in `packages/evals/src/stateway_evals/runner.py` fixes a prompt, its intent, the
+expected tool sequence, expected denials and answer fragments. Tools are recorded or mocked by
+the caller; use `RecordedProvider` from the harness so cases replay without a live model.
+`grade_trajectory` in `trajectory.py` scores in [0, 1]: `in_order` tolerates extra calls with a
+penalty, `exact` passes only on an identical sequence. Keep scores bounded and symmetric.
+
+`run_suite` reports per-case results. `ablate` replays each case with and without the skill and
+asks a `Judge` which run is better; ties count as half a win. `TrajectoryJudge` is deterministic
+and sees only outcome metrics, never which variant had the skill. Keep any new judge blind the
+same way.
+
+`to_evidence` binds suite and ablation results to the exact skill digest. That `EvalEvidence` is
+what `promote` in `stateway_skills` checks for `core` and `always_on` tiers
+([stateway-skills](../stateway-skills/SKILL.md)). A model-backed `Decider` for intent selection
+(ADR-0006) needs the same kind of evidence that it beats `RuleDecider` before it replaces it, and
+its model version must be recorded so replay stays reproducible.
+
+Run `uv run pytest packages/evals/tests/test_evals.py`. When a recording changes, update
+`examples/governed_docs/recording.json` and run `tests/test_example.py`.

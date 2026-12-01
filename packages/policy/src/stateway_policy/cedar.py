@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Annotated, Protocol
 
 import cedarpy
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .registry import (
     SKILL_TOOL,
@@ -28,6 +28,7 @@ __all__ = [
     "EngineResult",
     "PolicyBundle",
     "PolicyEngine",
+    "bundle_digest",
     "cedar_string",
     "compile_bundle",
 ]
@@ -46,6 +47,20 @@ def cedar_string(value: str, *, pattern: bool = False) -> str:
     return f'"{escaped}"'
 
 
+def bundle_digest(policies: str, approval_policies: str, registry: RegistrySnapshot) -> str:
+    """The content digest of a bundle: its policy texts and the registry they came from."""
+    source = json.dumps(
+        {
+            "policies": policies,
+            "approvals": approval_policies,
+            "registry": registry.model_dump(mode="json"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(source.encode()).hexdigest()
+
+
 class PolicyBundle(BaseModel):
     """A compiled, validated, content-addressed policy bundle."""
 
@@ -58,6 +73,14 @@ class PolicyBundle(BaseModel):
     approval_policies: str
     cedar_schema: dict[str, object]
     registry: RegistrySnapshot
+
+    @model_validator(mode="after")
+    def _digest_matches_content(self) -> PolicyBundle:
+        """A bundle whose content does not hash to its digest cannot be constructed, so a
+        pinned digest always describes the policies that will be evaluated."""
+        if self.digest != bundle_digest(self.policies, self.approval_policies, self.registry):
+            raise ValueError("Policy bundle content does not match its digest")
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,18 +329,9 @@ def compile_bundle(snapshot: RegistrySnapshot) -> PolicyBundle:
         if not result.validation_passed:
             errors = "; ".join(str(error) for error in result.errors)
             raise PolicyRegistryError(f"Compiled {label} failed validation: {errors}")
-    digest_source = json.dumps(
-        {
-            "policies": policies,
-            "approvals": approval_policies,
-            "registry": snapshot.model_dump(mode="json"),
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
     return PolicyBundle(
         version=snapshot.version,
-        digest="sha256:" + hashlib.sha256(digest_source.encode()).hexdigest(),
+        digest=bundle_digest(policies, approval_policies, snapshot),
         policies=policies,
         approval_policies=approval_policies,
         cedar_schema=schema,

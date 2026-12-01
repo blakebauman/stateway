@@ -84,12 +84,55 @@ class DecisionLog:
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
+        self._poisoned = False
         path.parent.mkdir(parents=True, exist_ok=True)
         self._sequence, self._last_hash = self._tail()
+
+    def _write_durably(self, data: bytes) -> None:
+        """Append and fsync all of ``data``, or leave the file exactly as it was.
+
+        If the append cannot be undone, the log refuses further writes: a later record
+        must never chain onto a partial or unacknowledged one.
+        """
+        try:
+            descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        except OSError as error:
+            raise DecisionLogError(f"Decision log write failed: {error.strerror}") from None
+        try:
+            start = os.fstat(descriptor).st_size
+            try:
+                view = memoryview(data)
+                while view:
+                    written = os.write(descriptor, view)
+                    if written <= 0:
+                        raise OSError(0, "short write")
+                    view = view[written:]
+                os.fsync(descriptor)
+            except OSError as error:
+                try:
+                    os.ftruncate(descriptor, start)
+                    os.fsync(descriptor)
+                except OSError:
+                    self._poisoned = True
+                raise DecisionLogError(f"Decision log write failed: {error.strerror}") from None
+        finally:
+            os.close(descriptor)
+
+    def _trim_unacknowledged_tail(self) -> None:
+        """Drop bytes after the last newline. A record is acknowledged only after its full
+        line, newline included, was fsynced, so a partial line never authorized an action."""
+        with self.path.open("rb+") as stream:
+            data = stream.read()
+            end = data.rfind(b"\n") + 1
+            if end != len(data):
+                stream.truncate(end)
+                stream.flush()
+                os.fsync(stream.fileno())
 
     def _tail(self) -> tuple[int, str]:
         if not self.path.exists():
             return 0, GENESIS_HASH
+        self._trim_unacknowledged_tail()
         sequence, last_hash = 0, GENESIS_HASH
         with self.path.open(encoding="utf-8") as stream:
             for line in stream:
@@ -171,16 +214,9 @@ class DecisionLog:
             )
             body = draft.model_dump(mode="json", by_alias=True)
             record = draft.model_copy(update={"hash": _digest(body)})
-            line = record.model_dump_json(by_alias=True) + "\n"
-            try:
-                descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-                try:
-                    os.write(descriptor, line.encode())
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-            except OSError as error:
-                raise DecisionLogError(f"Decision log write failed: {error.strerror}") from None
+            if self._poisoned:
+                raise DecisionLogError("Decision log is unusable after a failed write; restart")
+            self._write_durably((record.model_dump_json(by_alias=True) + "\n").encode())
             self._sequence += 1
             self._last_hash = record.hash
             return record

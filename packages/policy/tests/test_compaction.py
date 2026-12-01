@@ -19,6 +19,7 @@ from stateway_policy import (
     SegmentShipper,
     ToolPolicySpec,
     compile_bundle,
+    cross_verify,
     read_decisions,
     verify_decision_log,
     verify_segments,
@@ -122,3 +123,38 @@ def test_any_interleaving_preserves_the_full_chain(
     assert asyncio.run(verify_segments(store)) == total
     if total:
         verify_decision_log(log.path)
+
+
+@pytest.mark.asyncio
+async def test_cross_verify_catches_forged_anchors_and_truncation(tmp_path: Path) -> None:
+    """Regression for the review finding: local-only verification accepts these rewrites."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 5)
+    await SegmentShipper(log.path, store, name="primary").flush()
+    log.compact(1)
+    append(log, 1)
+    assert await cross_verify(log.path, store) == 6
+    original = log.path.read_text()
+    lines = original.splitlines()
+    anchor = json.loads(lines[0])
+    # Dropping already-shipped records is a legitimate compaction and still verifies.
+    legit = json.dumps(anchor | {"sequence": 3, "prev_hash": json.loads(lines[1])["hash"]})
+    log.path.write_text("\n".join([legit, *lines[2:]]) + "\n")
+    assert await cross_verify(log.path, store) == 6
+    # Dropping the never-shipped record 5 behind a forged anchor is caught.
+    unshipped = json.loads(lines[-1])
+    forged = json.dumps(anchor | {"sequence": 6, "prev_hash": unshipped["hash"]})
+    log.path.write_text(forged + "\n")
+    verify_decision_log(log.path)  # the local chain alone cannot tell
+    with pytest.raises(DecisionLogError, match="never shipped"):
+        await cross_verify(log.path, store)
+    # An anchor whose hash disagrees with the shipped record before it is caught.
+    wrong = json.dumps(anchor | {"sequence": 3, "prev_hash": "sha256:" + "1" * 64})
+    log.path.write_text("\n".join([wrong, *lines[2:]]) + "\n")
+    with pytest.raises(DecisionLogError, match=r"does not chain|anchor does not match"):
+        await cross_verify(log.path, store)
+    log.path.write_text("\n".join(lines[:2]) + "\n")
+    verify_decision_log(log.path)
+    with pytest.raises(DecisionLogError, match="ends before the shipped copy"):
+        await cross_verify(log.path, store)

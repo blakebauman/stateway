@@ -1,0 +1,40 @@
+---
+name: stateway-decision-log
+description: Change the stateway decision log, its hash chain, compaction, segment shipping, the replica or replay.
+---
+
+# Decision log
+
+`DecisionLog.append` in `packages/policy/src/stateway_policy/decision_log.py` writes one JSONL
+record, fsyncs it and only then returns. The enforcement point calls it before a tool runs, and
+a failed write raises `DecisionLogError`, which every caller treats as a denial. Never move the
+append after the effect, buffer it, or make it best effort.
+
+Each record's `hash` is the SHA-256 of its canonical JSON (sorted keys, compact separators,
+`hash` omitted) and its `prev_hash` is the previous record's hash, starting from
+`GENESIS_HASH`. Any change to `DecisionRecord`, `DecisionRequest`, `Decision` or
+`ApprovalOutcome` changes what is hashed; treat it as a format change and follow
+[stateway-formats](../stateway-formats/SKILL.md). Old records must still verify.
+
+`compact(through_sequence)` rewrites the file atomically with a `stateway.decision.anchor.v1`
+first line that carries the chain forward, then fsyncs the file and its directory. Compact only
+records that every shipping destination has shipped; the service uses the minimum
+`shipped_sequence` across shippers minus `retain_local_records`. An anchor anywhere but line one
+fails verification, and anchors are never shipped.
+
+`SegmentShipper` in `shipping.py` runs after the decision and fails open: an unavailable store
+delays segments but never blocks a call. Segments are exact byte copies named
+`<prefix>/<log_id>/<first>-<last>.jsonl`, and each destination keeps its own checkpoint in
+`<log>.ship-<name>.json`, so the replica never holds back the primary. A crash between upload and
+checkpoint can produce overlapping segments; `verify_segments` accepts an overlap only when the
+records are byte-identical. Keep the shipper correct when the local file is rewritten by
+compaction.
+
+`replay` in `replay.py` re-decides enforced records against a candidate bundle and skips shadow
+records. It works only because records hold exactly the declared policy inputs.
+
+Run `uv run pytest packages/policy/tests/test_compaction.py packages/policy/tests/test_shipping.py
+packages/policy/tests/test_policy.py`. The Hypothesis tests there cover edits, reordering and
+interleaved compaction and shipping. See
+[ADR-0004](../../../docs/architecture/adr/0004-trace-store.md) and
+[ADR-0007](../../../docs/architecture/adr/0007-sync-versus-event-driven.md).

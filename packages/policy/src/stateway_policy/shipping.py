@@ -24,6 +24,7 @@ __all__ = [
     "ObjectStore",
     "SegmentShipper",
     "ShipperStatus",
+    "cross_verify",
     "verify_segments",
 ]
 
@@ -224,10 +225,7 @@ class SegmentShipper:
             await asyncio.sleep(interval_seconds)
 
 
-async def verify_segments(
-    store: ObjectStore, *, prefix: str = "decisions", log_id: str = "default"
-) -> int:
-    """Download every segment for a log in order and verify the whole chain."""
+async def _segment_lines(store: ObjectStore, prefix: str, log_id: str) -> list[str]:
     keys = await store.list_keys(f"{prefix}/{log_id}")
     ranges: list[tuple[int, int, str]] = []
     for key in keys:
@@ -248,10 +246,51 @@ async def verify_segments(
         segment_lines: Sequence[str] = data.decode("utf-8").splitlines()
         if len(segment_lines) != last - first + 1:
             raise DecisionLogError(f"Segment {key} does not match its name")
-        # A crash between upload and checkpoint can leave overlapping segments. Overlaps
-        # must be byte-identical; only the new tail extends the chain.
         overlap = lines[first : last + 1]
         if list(segment_lines[: len(overlap)]) != overlap:
             raise DecisionLogError(f"Segment {key} disagrees with an overlapping segment")
         lines.extend(segment_lines[len(overlap) :])
+    return lines
+
+
+async def cross_verify(
+    log_path: Path, store: ObjectStore, *, prefix: str = "decisions", log_id: str = "default"
+) -> int:
+    """Check a local log against its shipped copy. Return the total records in the chain.
+
+    The local chain alone cannot detect a rewrite by someone with write access to the file.
+    The shipped segments start at sequence 0 and are verified independently, so: a local
+    compaction anchor must point at the hash of the shipped record before it; records
+    present in both must be identical; and the local log must not end before the shipped
+    copy does.
+    """
+    shipped = await _segment_lines(store, prefix, log_id)
+    verify_decision_lines(shipped)
+    local = await asyncio.to_thread(lambda: log_path.read_text(encoding="utf-8").splitlines())
+    verify_decision_lines(local)
+    start = 0
+    if local:
+        head = json.loads(local[0])
+        if head.get("schema") == ANCHOR_SCHEMA:
+            start = int(head["sequence"])
+            local = local[1:]
+            if start > len(shipped):
+                raise DecisionLogError("Local log was compacted past records never shipped")
+            expected = json.loads(shipped[start - 1])["hash"] if start else None
+            if start and head["prev_hash"] != expected:
+                raise DecisionLogError("Local anchor does not match the shipped chain")
+    if start + len(local) < len(shipped):
+        raise DecisionLogError("Local log ends before the shipped copy: records were removed")
+    for offset, line in enumerate(local):
+        index = start + offset
+        if index < len(shipped) and shipped[index] != line:
+            raise DecisionLogError(f"Local record {index} differs from the shipped copy")
+    return start + len(local)
+
+
+async def verify_segments(
+    store: ObjectStore, *, prefix: str = "decisions", log_id: str = "default"
+) -> int:
+    """Download every segment for a log in order and verify the whole chain."""
+    lines = await _segment_lines(store, prefix, log_id)
     return verify_decision_lines(lines)

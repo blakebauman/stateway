@@ -1,0 +1,39 @@
+---
+name: stateway-service
+description: Change stateway central mode, including stateway serve, service configuration, caller identity, tenant isolation, storage, routes and the container image.
+---
+
+# Central service
+
+`load_config` and `dependencies` in `packages/service/src/stateway_service/config.py` build
+everything from `service.toml`. They load the policy bundle by its pinned digest, refuse
+identities that map to unregistered agents, refuse a subject that is both an agent and an
+approver, and require `approvals_db` when approvers are configured. Configuration errors stop
+`stateway serve` with exit code 2. Keep new settings in `ServiceConfig` with `extra="forbid"`, and
+take credentials from the environment, never from the file.
+
+Identity is checked by the `_Identity` middleware in `app.py` on every route except `/health` and
+`/ready`. The agent ID always comes from a verified subject mapped by `IdentityMap`, never from a
+header or body. Approvers may only use `/v1/approvals`, and agents may not. `JwtVerifier` in
+`identity.py` requires `exp`, `iss`, `aud` and the subject claim, treats an `act` claim as
+delegation (`act.sub` is the agent, the token subject is the user), and refuses nested `act`
+chains. A delegated token can never act as an approver.
+
+Each deployment serves exactly one tenant. `tenant_id` is fixed in configuration, a
+`stateway-tenant` header that disagrees gets `403 wrong_tenant`, `auth.tenant_claim` can bind
+tokens to the tenant, and shipped segments go under `<prefix>/<tenant_id>`. Requests can never
+choose a tenant.
+
+`/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
+shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
+every shipper and compacts shipped records. The optional replica is off unless
+`STATEWAY_DECISION_LOG_REPLICA` is set, and needs a `[shipping]` section. `store_from_url` in
+`storage.py` chooses file or S3-compatible storage.
+
+The `Dockerfile` builds wheels for telemetry, policy, gateway and service, installs locked
+requirements with `--require-hashes`, and runs as the unprivileged `stateway` user; CI checks
+the user. Keep base images pinned by digest.
+
+Run `uv run pytest packages/service/tests/test_service.py` and build the image with
+`docker build --tag stateway-service:ci .` when the Dockerfile or service dependencies change.
+See [ADR-0008](../../../docs/architecture/adr/0008-deployment-target.md).

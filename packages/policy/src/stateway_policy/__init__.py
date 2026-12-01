@@ -15,6 +15,7 @@ from .cedar import (
     EngineResult,
     PolicyBundle,
     PolicyEngine,
+    bundle_digest,
     cedar_string,
     compile_bundle,
 )
@@ -61,6 +62,7 @@ from .shipping import (
     ObjectStore,
     SegmentShipper,
     ShipperStatus,
+    cross_verify,
     verify_segments,
 )
 
@@ -115,8 +117,10 @@ __all__ = [
     "ShipperStatus",
     "StaticApprover",
     "ToolPolicySpec",
+    "bundle_digest",
     "cedar_string",
     "compile_bundle",
+    "cross_verify",
     "load_bundle",
     "load_registry",
     "read_decisions",
