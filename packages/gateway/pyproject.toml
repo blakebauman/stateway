@@ -9,7 +9,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "mcp==2.3.0",
-    "pydantic==2.13.5",
+    "pydantic==2.14.4",
 ]
 
 [build-system]

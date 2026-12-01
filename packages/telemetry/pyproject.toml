@@ -9,7 +9,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "opentelemetry-api==1.45.2",
-    "pydantic==2.13.5",
+    "pydantic==2.14.4",
 ]
 
 [build-system]
