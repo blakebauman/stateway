@@ -78,7 +78,8 @@ make help    # list every target
 ```
 
 `make schemas` regenerates the JSON Schemas for the versioned formats. The test suite fails
-when they are out of date.
+when they are out of date. `make audit` checks every locked dependency against known
+advisories.
 
 ## Security
 
