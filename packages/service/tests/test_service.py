@@ -357,7 +357,7 @@ async def approval_deps(tmp_path: Path, documents: dict[str, str]) -> ServiceDep
         base,
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
-            DecisionLog(tmp_path / "decisions.jsonl"),
+            base.enforcer.log,
             approver=QueueApprover(queue, poll_seconds=0.01),
             approval_timeout_seconds=5,
         ),

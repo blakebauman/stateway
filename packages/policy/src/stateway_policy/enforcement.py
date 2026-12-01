@@ -8,6 +8,7 @@ identifiers that are not identifier-like are replaced by a digest. A caller or m
 cannot carry prompt or tool content into the append-only decision log.
 """
 
+import asyncio
 import hashlib
 import re
 import uuid
@@ -133,7 +134,9 @@ class Enforcer:
             decision = self.pdp.decide(request, decision_id=decision_id)
         if self._shadow is not None and problem is None:
             shadow = self._shadow.decide(request, decision_id=f"{decision_id}_shadow")
-            self.log.append(request, shadow, final_outcome=_final(shadow.outcome, None))
+            await asyncio.to_thread(
+                self.log.append, request, shadow, final_outcome=_final(shadow.outcome, None)
+            )
         approval: ApprovalOutcome | None = None
         if decision.outcome == "escalate":
             approval = await request_approval(
@@ -151,7 +154,11 @@ class Enforcer:
                 timeout_seconds=self._timeout,
             )
         final = _final(decision.outcome, approval)
-        record = self.log.append(request, decision, final_outcome=final, approval=approval)
+        # The append fsyncs, so it runs off the event loop; the record is still durable
+        # before this returns.
+        record = await asyncio.to_thread(
+            self.log.append, request, decision, final_outcome=final, approval=approval
+        )
         return Enforcement(decision, final, approval, record)
 
 

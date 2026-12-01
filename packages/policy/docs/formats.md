@@ -37,6 +37,10 @@ sequence, and `prev_hash` is the hash of the last removed record. Verification a
 anywhere but the first line fails verification. Anchors are never shipped. The complete
 history is the shipped segments.
 
+Compaction copies the kept records without blocking appends, then appends any records
+written meanwhile and replaces the file. A writer holds an exclusive lock on `<log>.lock`
+for as long as it is open; that file holds no data.
+
 ## Shipped segments
 
 `SegmentShipper` copies runs of complete records from a local log into objects named

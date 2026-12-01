@@ -1,5 +1,6 @@
 """The ``stateway.decision.v1`` audit log: append-only, hash-chained, durable before effect."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -7,7 +8,8 @@ import threading
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final, Literal
+from types import TracebackType
+from typing import Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -79,14 +81,63 @@ class DecisionLog:
 
     The PEP calls :meth:`append` before an action runs. If the append fails, the action
     must not run: audit is a control, so this log fails closed.
+
+    One writer owns a log at a time. Opening takes an exclusive lock on ``<log>.lock`` next
+    to the log and holds it until :meth:`close`, so a second writer, in this process or
+    another, fails instead of forking the hash chain. The lock lives in its own file because
+    compaction replaces the log file.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.Lock()
+        self._compacting = threading.Lock()
         self._poisoned = False
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._sequence, self._last_hash = self._tail()
+        self._owner: int | None = self._claim()
+        try:
+            self._sequence, self._last_hash = self._tail()
+        except BaseException:
+            self.close()
+            raise
+
+    def _claim(self) -> int:
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        try:
+            descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as error:
+            raise DecisionLogError(f"Decision log lock failed: {error.strerror}") from None
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(descriptor)
+            raise DecisionLogError(
+                f"Decision log {self.path} is already open for writing by another writer"
+            ) from None
+        return descriptor
+
+    def close(self) -> None:
+        """Release the writer lock. Later appends and compactions fail."""
+        with self._lock:
+            if self._owner is not None:
+                os.close(self._owner)
+                self._owner = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        owner = getattr(self, "_owner", None)
+        if owner is not None:
+            os.close(owner)
 
     def _write_durably(self, data: bytes) -> None:
         """Append and fsync all of ``data``, or leave the file exactly as it was.
@@ -101,12 +152,7 @@ class DecisionLog:
         try:
             start = os.fstat(descriptor).st_size
             try:
-                view = memoryview(data)
-                while view:
-                    written = os.write(descriptor, view)
-                    if written <= 0:
-                        raise OSError(0, "short write")
-                    view = view[written:]
+                _write_all(descriptor, data)
                 os.fsync(descriptor)
             except OSError as error:
                 try:
@@ -149,18 +195,26 @@ class DecisionLog:
         The rewritten file starts with an anchor that carries the chain forward, and it
         replaces the old file atomically, so a crash leaves either the old log or the new
         one. Only compact records that every shipping destination has already shipped.
+
+        Appends continue while the kept records are copied. The append lock is held only to
+        take a consistent snapshot and, at the end, to copy records appended meanwhile and
+        swap the file in.
         """
-        with self._lock:
-            if not self.path.exists():
-                return 0
-            lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        with self._compacting:
+            with self._lock:
+                self._require_open()
+                if not self.path.exists():
+                    return 0
+                if through_sequence >= self._sequence:
+                    raise DecisionLogError("Cannot compact records that have not been written")
+                end = self.path.stat().st_size
+            with self.path.open("rb") as stream:
+                lines = stream.read(end).decode("utf-8").splitlines(keepends=True)
             entries = [_parse(line) for line in lines]
             records = [e for e in entries if isinstance(e, DecisionRecord)]
             removed = [r for r in records if r.sequence <= through_sequence]
             if not removed:
                 return 0
-            if through_sequence >= self._sequence:
-                raise DecisionLogError("Cannot compact records that have not been written")
             anchor = DecisionAnchor(
                 sequence=removed[-1].sequence + 1,
                 prev_hash=removed[-1].hash,
@@ -171,27 +225,49 @@ class DecisionLog:
                 for line, entry in zip(lines, entries, strict=True)
                 if isinstance(entry, DecisionRecord) and entry.sequence > through_sequence
             ]
+            body = (anchor.model_dump_json(by_alias=True) + "\n" + "".join(kept)).encode()
             temporary = self.path.with_name(self.path.name + ".compacting")
             try:
-                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                try:
-                    os.write(descriptor, (anchor.model_dump_json(by_alias=True) + "\n").encode())
-                    os.write(descriptor, "".join(kept).encode())
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
-                os.replace(temporary, self.path)
-                directory = os.open(self.path.parent, os.O_RDONLY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
+                self._write_compacted(temporary, body)
+                with self._lock:
+                    with self.path.open("rb") as stream:
+                        stream.seek(end)
+                        appended = stream.read()
+                    self._swap(temporary, appended)
             except OSError as error:
                 temporary.unlink(missing_ok=True)
                 raise DecisionLogError(
                     f"Decision log compaction failed: {error.strerror}"
                 ) from None
             return len(removed)
+
+    def _write_compacted(self, temporary: Path, body: bytes) -> None:
+        """Write the anchor and kept records. Runs without the append lock."""
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            _write_all(descriptor, body)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def _swap(self, temporary: Path, appended: bytes) -> None:
+        """Add records appended during compaction, then replace the log. Holds the lock."""
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_APPEND)
+        try:
+            _write_all(descriptor, appended)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        os.replace(temporary, self.path)
+        directory = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def _require_open(self) -> None:
+        if self._owner is None:
+            raise DecisionLogError("Decision log is closed")
 
     def append(
         self,
@@ -214,12 +290,22 @@ class DecisionLog:
             )
             body = draft.model_dump(mode="json", by_alias=True)
             record = draft.model_copy(update={"hash": _digest(body)})
+            self._require_open()
             if self._poisoned:
                 raise DecisionLogError("Decision log is unusable after a failed write; restart")
             self._write_durably((record.model_dump_json(by_alias=True) + "\n").encode())
             self._sequence += 1
             self._last_hash = record.hash
             return record
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(descriptor, view)
+        if written <= 0:
+            raise OSError(0, "short write")
+        view = view[written:]
 
 
 def read_decisions(path: Path) -> Iterator[DecisionRecord]:

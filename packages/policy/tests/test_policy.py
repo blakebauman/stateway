@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import threading
 from pathlib import Path
 
 import jsonschema
@@ -506,3 +507,24 @@ async def test_records_hold_only_declared_inputs_and_identifiers(tmp_path: Path)
     assert third.request.tool.startswith("sha256:") and third.request.inputs == {}
     assert fourth.request.intent == "answer" and fourth.request.inputs == {"path": "a"}
     assert verify_decision_log(path) == 4
+
+
+@pytest.mark.asyncio
+async def test_enforcer_appends_off_the_event_loop(tmp_path: Path) -> None:
+    """Regression for SR-3: the fsyncing append must not block the event loop thread."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    threads: list[str] = []
+    original = log.append
+
+    def tracking(*args: object, **kwargs: object) -> object:
+        threads.append(threading.current_thread().name)
+        return original(*args, **kwargs)  # type: ignore[arg-type]
+
+    log.append = tracking  # type: ignore[method-assign,assignment]
+    enforcer = Enforcer(PolicyDecisionPoint(compile_bundle(snapshot())), log)
+    request = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"}
+    )
+    result = await enforcer.enforce(request)
+    assert result.allowed and result.record.sequence == 0
+    assert threads and threading.main_thread().name not in threads

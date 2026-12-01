@@ -15,6 +15,11 @@ starting size; if that rollback fails, the log refuses every later write until r
 record must never chain onto a partial one. At startup `_tail` trims bytes after the last
 newline, since a partial line was never acknowledged.
 
+One writer owns a log. `DecisionLog` takes an exclusive `flock` on `<log>.lock` (not the log
+itself, which compaction replaces) and holds it until `close()`. Tests that reopen a log must
+close the first writer. `Enforcer` calls `append` through `asyncio.to_thread`, so the fsync
+never blocks the event loop.
+
 Each record's `hash` is the SHA-256 of its canonical JSON (sorted keys, compact separators,
 `hash` omitted) and its `prev_hash` is the previous record's hash, starting from
 `GENESIS_HASH`. Any change to `DecisionRecord`, `DecisionRequest`, `Decision` or
@@ -25,7 +30,9 @@ Each record's `hash` is the SHA-256 of its canonical JSON (sorted keys, compact 
 first line that carries the chain forward, then fsyncs the file and its directory. Compact only
 records that every shipping destination has shipped; the service uses the minimum
 `shipped_sequence` across shippers minus `retain_local_records`. An anchor anywhere but line one
-fails verification, and anchors are never shipped.
+fails verification, and anchors are never shipped. Compaction holds the append lock only to
+snapshot the file size and, at the end, to copy records appended meanwhile and swap the file;
+keep the slow copy (`_write_compacted`) outside it.
 
 `SegmentShipper` in `shipping.py` runs after the decision and fails open: an unavailable store
 delays segments but never blocks a call. Segments are exact byte copies named

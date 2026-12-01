@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -60,11 +63,13 @@ def test_compaction_keeps_the_chain_verifiable_and_resumable(tmp_path: Path) -> 
     assert first["schema"] == "stateway.decision.anchor.v1" and first["sequence"] == 3
     assert verify_decision_log(log.path) == 2
     assert [r.sequence for r in read_decisions(log.path)] == [3, 4]
+    log.close()
     reopened = DecisionLog(log.path)
     append(reopened, 1)
     assert [r.sequence for r in read_decisions(log.path)] == [3, 4, 5]
     assert verify_decision_log(log.path) == 3
     assert reopened.compact(5) == 3 and verify_decision_log(log.path) == 0
+    reopened.close()
     again = DecisionLog(log.path)
     append(again, 1)
     assert [r.sequence for r in read_decisions(log.path)] == [6]
@@ -158,3 +163,63 @@ async def test_cross_verify_catches_forged_anchors_and_truncation(tmp_path: Path
     verify_decision_log(log.path)
     with pytest.raises(DecisionLogError, match="ends before the shipped copy"):
         await cross_verify(log.path, store)
+
+
+def test_appends_proceed_and_survive_while_compaction_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression for SR-3: compaction must not hold the append lock while it copies."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    append(log, 5)
+    copy = DecisionLog._write_compacted
+    finished: list[bool] = []
+
+    def concurrent_append() -> None:
+        append(log, 2)
+        finished.append(True)
+
+    def slow_copy(self: DecisionLog, temporary: Path, body: bytes) -> None:
+        writer = threading.Thread(target=concurrent_append)
+        writer.start()
+        writer.join(timeout=5)
+        copy(self, temporary, body)
+
+    monkeypatch.setattr(DecisionLog, "_write_compacted", slow_copy)
+    assert log.compact(2) == 3
+    assert finished == [True], "an append blocked behind compaction"
+    assert [r.sequence for r in read_decisions(log.path)] == [3, 4, 5, 6]
+    assert verify_decision_log(log.path) == 4
+    append(log, 1)
+    assert verify_decision_log(log.path) == 5
+
+
+def test_one_writer_per_log_across_processes(tmp_path: Path) -> None:
+    """Regression for SR-4: a second writer would fork the hash chain, so it is refused."""
+    path = tmp_path / "decisions.jsonl"
+    probe = (
+        "import sys; from pathlib import Path; from stateway_policy import DecisionLog\n"
+        "try:\n    DecisionLog(Path(sys.argv[1]))\nexcept Exception as e:\n"
+        "    print(type(e).__name__)\nelse:\n    print('opened')\n"
+    )
+
+    def other_process() -> str:
+        result = subprocess.run(  # noqa: S603 - fixed interpreter and script
+            [sys.executable, "-c", probe, str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        )
+        return result.stdout.strip()
+
+    with DecisionLog(path) as log:
+        append(log, 1)
+        with pytest.raises(DecisionLogError, match="already open"):
+            DecisionLog(path)
+        assert other_process() == "DecisionLogError"
+    with pytest.raises(DecisionLogError, match="closed"):
+        append(log, 1)
+    assert other_process() == "opened"
+    reopened = DecisionLog(path)
+    append(reopened, 1)
+    assert verify_decision_log(path) == 2

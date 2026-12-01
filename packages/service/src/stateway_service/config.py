@@ -168,21 +168,25 @@ def dependencies(
     queue = ApprovalQueue(config.approvals_db) if config.approvals_db is not None else None
     sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
     shippers = _shippers(config, env)
+    catalog = _load_catalog(config)
+    verifier = _verifier(config.auth, env, config.tenant_id)
+    # Open the log last: it takes the single-writer lock, which a failed start must not hold.
+    log = DecisionLog(config.decision_log)
     return ServiceDependencies(
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
-            DecisionLog(config.decision_log),
+            log,
             approver=QueueApprover(queue, timeout_seconds=config.approval_timeout_seconds)
             if queue is not None
             else None,
             # The queue approver enforces the deadline itself; this outer bound is a backstop.
             approval_timeout_seconds=config.approval_timeout_seconds + 10,
         ),
-        catalog=_load_catalog(config),
+        catalog=catalog,
         discovery_interval_seconds=config.discovery_interval_seconds,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
-        verifier=_verifier(config.auth, env, config.tenant_id),
+        verifier=verifier,
         tenant_id=config.tenant_id,
         identities=IdentityMap(config.identities),
         telemetry=TraceRecorder(sinks),
