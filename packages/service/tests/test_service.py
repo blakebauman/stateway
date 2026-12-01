@@ -988,3 +988,25 @@ async def test_operators_verify_the_log_from_the_command_line(
     code, report = await run(verify_log)
     assert code == 1 and report["local"]["ok"] and not report["primary"]["ok"]
     assert await asyncio.to_thread(cli.main, ["verify-log", "--config", "missing.toml"]) == 2
+
+
+def test_static_tokens_warn_that_they_are_for_local_use(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression for SR-13: static mode was accepted anywhere without a warning."""
+    path, config_text = _reloadable_service(tmp_path)
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    with caplog.at_level(logging.WARNING, logger="stateway_service.config"):
+        dependencies(load_config(path), env).enforcer.log.close()
+    assert 'auth.mode = "static"' in caplog.text and "local use" in caplog.text
+    caplog.clear()
+    path.write_text(
+        config_text.replace(
+            'mode = "static"',
+            'mode = "jwt"\njwks_url = "https://idp.example.com/certs"\n'
+            'audience = "stateway"\nissuer = "https://idp.example.com"',
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="stateway_service.config"):
+        dependencies(load_config(path), env).enforcer.log.close()
+    assert "static" not in caplog.text

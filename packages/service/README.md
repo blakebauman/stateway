@@ -23,7 +23,8 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
      Signature, `exp`, `aud` and `iss` are required, and only asymmetric algorithms are
      accepted. The token is read from `Authorization: Bearer` or from a configured header.
    - `static` mode: bearer tokens for local use. The service holds only their SHA-256 hashes,
-     read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs.
+     read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs. The tokens don't
+     expire, so the service logs a warning at startup in this mode.
    - **Delegation:** a JWT with an RFC 8693 `act` claim means an agent is acting for a user.
      `act.sub` is the agent subject and the token's `sub` is the user. The user is passed to
      policy as `on_behalf_of` and recorded in the decision log. Nested `act` chains are
