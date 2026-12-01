@@ -6,19 +6,18 @@
 undeclared inputs and replaces identifiers that aren't identifier-like with a digest before
 anything is decided or recorded. Regression tests cover the enforcer directly, the decision API
 and the MCP proxy. Since the first audit, SR-10, SR-11 and SR-15 are fixed, and SR-2 and SR-12
-are partly fixed. Every check passes on `e72e5cf`. Open items are Medium or Low and none
-qualifies under the freeze. The most important one to schedule next is SR-3: compaction can
-stall every request while it holds the log lock.
+are partly fixed. SR-3 and SR-4 were fixed afterwards: compaction no longer blocks appends,
+appends run off the event loop, and each log allows only one writer. Open items are Medium or
+Low and none qualifies under the freeze. The most important one to schedule next is SR-2:
+`/mcp` still has no request-size or concurrency limit.
 
 ## 2. Top five risks
 
-1. Compaction holds the log lock while the event loop waits on it, which stalls every request
-   (SR-3).
-2. Nothing stops two processes appending to the same log, which would fork the hash chain
-   (SR-4).
-3. No limit on `/mcp` request size or on concurrent requests (SR-2, partly fixed).
-4. Shipped segments can be overwritten, because write-once storage isn't required (SR-7).
-5. In central mode the caller picks the intent on every call (SR-8).
+1. No limit on `/mcp` request size or on concurrent requests (SR-2, partly fixed).
+2. Shipped segments can be overwritten, because write-once storage isn't required (SR-7).
+3. In central mode the caller picks the intent on every call (SR-8).
+4. Revoking an agent or tool needs a rebuild and a restart (SR-5).
+5. The `cedarpy` binding's provenance is unconfirmed (SR-9).
 
 ## 3. Scope and verification
 
@@ -55,8 +54,8 @@ Not checked:
 | Registry, Cedar compilation, content-addressed bundles | Complete | `cedar.py:308`, digest check on load in `PolicyBundle`; `test_policy.py::test_bundle_digest_is_stable_and_content_addressed` | — |
 | Deterministic, fail-closed decision point with reason codes | Complete | `pdp.py`; `test_policy.py::test_decisions`, `test_engine_failure_is_a_denial` | — |
 | Recordable requests: declared inputs only, safe identifiers | Complete | `enforcement.py` `recordable_request`; `test_policy.py::test_records_hold_only_declared_inputs_and_identifiers`, `test_service.py::test_caller_text_never_reaches_the_decision_log` | — |
-| Hash-chained, fsynced decision log | Complete | `decision_log.py:196`; `test_policy.py::test_any_edit_breaks_the_chain`, `test_unwritable_log_raises` | SR-3, SR-4 |
-| Compaction with an anchor line | Complete | `decision_log.py:146`; `test_compaction.py::test_compaction_keeps_the_chain_verifiable_and_resumable` | SR-3 |
+| Hash-chained, fsynced decision log | Complete | `decision_log.py:196`; `test_policy.py::test_any_edit_breaks_the_chain`, `test_unwritable_log_raises`, `test_compaction.py::test_one_writer_per_log_across_processes` | — |
+| Compaction with an anchor line | Complete | `decision_log.py:146`; `test_compaction.py::test_compaction_keeps_the_chain_verifiable_and_resumable`, `test_appends_proceed_and_survive_while_compaction_copies` | — |
 | Segment shipping, replica, storage-only and cross verification | Complete | `shipping.py`; `test_shipping.py`, `test_compaction.py::test_cross_verify_catches_forged_anchors_and_truncation` | SR-6, SR-7 |
 | Shadow mode and replay | Complete | `enforcement.py`, `replay.py:42`; `test_policy.py::test_replay_reports_outcome_changes` | — |
 | Escalation with a durable approval queue | Complete | `approval_queue.py`; `test_approval_queue.py`, `test_service.py::test_escalated_call_waits_for_a_human_approval` | — |
@@ -82,8 +81,8 @@ service configuration. `StaticTokenVerifier` can be selected, through `auth.mode
 |---|---|---|---|---|---|---|---|---|
 | SR-1 | Data handling | High | `packages/policy/src/stateway_policy/enforcement.py` (`recordable_request`) | Caller-controlled text (undeclared inputs, oversized intent, run ID and tool name) reached the decision log. | Done: the enforcer keeps only declared inputs, denies a call that supplied others as `invalid_policy_input`, and replaces identifiers that aren't identifier-like with a `sha256:` digest. | Local: `test_policy.py::test_records_hold_only_declared_inputs_and_identifiers`, `test_service.py::test_caller_text_never_reaches_the_decision_log` | **Fixed** in `e72e5cf` | N |
 | SR-2 | Hardening | Medium | `packages/service/src/stateway_service/app.py:175-191`; `cli.py:29` | Fixed in part: `/v1/decisions` and the approval routes now reject bodies over 64 KiB with `413`. `/mcp` bodies go to the MCP SDK without that limit, and uvicorn runs with no `limit_concurrency`. | Apply the same limit to `/mcp` as ASGI middleware, and set `limit_concurrency` in `uvicorn.run`. | Local (code); the SDK's own limit is Unverified | Open (partly fixed) | N |
-| SR-3 | Hardening | Medium | `decision_log.py:86`, `:153`, `:204`; `app.py` `_compact_shipped` | `compact` runs in a thread while holding the same `threading.Lock` that `append` takes on the event loop thread. A large compaction freezes every request. Each `append` also fsyncs on the event loop. | Hold the lock only for the final swap. Copy the kept tail first, then append any records written meanwhile under the lock. Move `append` to a single writer thread. | Local (code) | Open | N |
-| SR-4 | Audit integrity | Medium | `decision_log.py:86` | No lock between processes. Two processes on one log file would each continue the chain from their own tail, forking it. | Take an exclusive `fcntl.flock` on a sidecar lock file in `DecisionLog.__init__`, and fail startup if it's already held. | Local (code) | Open | N |
+| SR-3 | Hardening | Medium | `packages/policy/src/stateway_policy/decision_log.py` (`compact`); `enforcement.py` | `compact` held the append lock for the whole rewrite, freezing every request, and each `append` fsynced on the event loop. | Done: compaction holds the lock only to snapshot the file size and, at the end, to copy records appended meanwhile and swap the file. `Enforcer` runs `append` through `asyncio.to_thread`. | Local: `test_compaction.py::test_appends_proceed_and_survive_while_compaction_copies`, `test_policy.py::test_enforcer_appends_off_the_event_loop` | **Fixed** | N |
+| SR-4 | Audit integrity | Medium | `packages/policy/src/stateway_policy/decision_log.py` (`_claim`); `packages/service/src/stateway_service/config.py` (`dependencies`) | Two writers on one log file would each continue the chain from their own tail, forking it. | Done: `DecisionLog` takes an exclusive `flock` on `<log>.lock` and holds it until `close()`; a second writer in any process gets `DecisionLogError`. The service opens the log only after every configuration check, so a failed start never holds the lock. | Local: `test_compaction.py::test_one_writer_per_log_across_processes` (checks a separate process) | **Fixed** | N |
 | SR-5 | Operations | Medium | `packages/service/src/stateway_service/config.py` (`dependencies`) | Revoking an agent or tool needs a registry edit, a bundle rebuild, a new pinned digest and a restart. | Document the procedure now. Later, add a signed revocation list or a bundle reload on `SIGHUP` that re-checks the pinned digest. | Local (code) | Open | N |
 | SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py:18` (only `serve`) | Operators can verify the log only by writing Python against `verify_segments` and `cross_verify`. | Add `stateway verify-log` and `stateway verify-segments` commands. | Local (code) | Open | N |
 | SR-7 | Audit integrity | Medium | `packages/service/src/stateway_service/storage.py:37` | Segments can be overwritten by anyone with write access to the bucket. `cross_verify` catches a local mismatch, but storage alone can't prove a segment wasn't replaced together with its successors. | Document write-once storage (S3 Object Lock in compliance mode, or an equivalent retention lock) as required for production. Consider conditional puts (`If-None-Match: *`). | Unverified | Open | N |

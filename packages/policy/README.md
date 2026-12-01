@@ -63,7 +63,11 @@ print(decision.explain())
   - Shipping fails open: the local fsync still gates every action.
   - `verify_segments()` checks the chain across shipped segments.
   - `DecisionLog.compact()` drops shipped records locally and leaves an anchor line, so
-    the trimmed log still verifies and new appends continue the chain.
+    the trimmed log still verifies and new appends continue the chain. Appends continue
+    while it copies the kept records.
+- **One writer:** `DecisionLog` holds an exclusive lock on `<log>.lock` until `close()` (or
+  the end of a `with` block). A second writer, in this process or another, raises
+  `DecisionLogError` instead of forking the chain.
 - **Shadow and replay:** decide with a second `PolicyDecisionPoint(mode="shadow")`, or
   `replay(read_decisions(path), candidate)` to see which recorded decisions would change.
 

@@ -78,6 +78,11 @@ docker run -d --name stateway-globex -p 8082:8080 \
 
 ## Shipping the decision log
 
+Only one process may write a decision log. The service takes an exclusive lock on
+`<decision_log>.lock` at startup and exits with an error if another process holds it, so
+never point two instances at the same file. When the log is on a shared volume, the volume
+must support `flock` locks.
+
 The local decision log is fsynced before every action; shipping copies it to object storage
 afterwards (`[shipping]`). Segments are exact copies of local records named by sequence
 range, so `stateway_policy.verify_segments()` can verify the chain from storage alone.
