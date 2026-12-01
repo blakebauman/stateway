@@ -3,21 +3,20 @@
 ## 1. Verdict
 
 **SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1 to SR-6, SR-10 to SR-13, SR-15 and SR-16 are fixed. Every check passes on
-`a33a161`; SR-5, SR-6, SR-12 and SR-13 were fixed afterwards with their own regression tests.
-Four findings remain open, all Medium or Low, and none qualifies under the freeze. Two of them,
-SR-7 and SR-8, are documented as known limitations in `SECURITY.md`.
+audit, SR-1 to SR-6, SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5, SR-6,
+SR-12, SR-13 and SR-14 were fixed afterwards. Three findings remain open, all Medium, and none
+qualifies under the freeze. Two of them, SR-7 and SR-8, are documented as known limitations in
+`SECURITY.md`.
 
 ## 2. Remaining risks
 
-Four findings remain open:
+Three findings remain open:
 
 1. Shipped segments can be overwritten, because write-once storage isn't required (SR-7;
    documented in `SECURITY.md`).
 2. In central mode the caller picks the intent on every call (SR-8; documented in
    `SECURITY.md`).
 3. The `cedarpy` binding's provenance is unconfirmed (SR-9).
-4. No automated dependency updates or advisory scanning (SR-14).
 
 ## 3. Scope and verification
 
@@ -41,9 +40,9 @@ Four findings remain open:
 
 Not checked:
 
-- **Dependency advisories:** no advisory scanner is in the toolchain, and none was run because
-  it would send dependency data to an outside service. **Unverified.** Run `pip-audit` against
-  `uv export --locked` in CI to close this.
+- **Dependency advisories:** not checked in the first audit. Since SR-14, `make audit` checks
+  every locked dependency with `pip-audit`; it reported no known vulnerabilities on
+  2026-11-30, and CI runs it on every change and weekly.
 - **Deployed behavior:** no deployment record was available, so every claim below is **Local**
   or **Unverified**.
 - **`cedarpy` provenance:** see SR-9.
@@ -93,7 +92,7 @@ and the service logs a warning when it is (SR-13).
 | SR-11 | Supply chain | Low | `packages/skills/src/stateway_skills/bundle.py:32`, `:40-48` | Manifest skill names and file paths weren't validated. | Done: names match the skill name pattern, and empty, `.` and `..` path segments are rejected. | Local: `test_skills.py::test_bundle_manifest_rejects_paths_outside_the_skill` | **Fixed** in `8576e17` | N |
 | SR-12 | Data handling | Low | `packages/harness/src/stateway_harness/tools.py` (`SkillToolSource.call`); `packages/telemetry/src/stateway_telemetry/recorder.py` | Trace files used the default umask, and a failed skill read returned the filesystem path to the model. | Done: trace files are created with mode 0600 (`8576e17`), and an unreadable skill body now returns a generic error to the model while the path goes only to the log. | Local: `test_harness.py::test_unreadable_skills_hide_host_paths_from_the_model` | **Fixed** | N |
 | SR-13 | Identity | Low | `packages/service/src/stateway_service/config.py` (`_verifier`) | `auth.mode = "static"` was accepted in any deployment without a warning. | Done: the service logs a startup warning in static mode that names `jwt` mode for production. | Local: `test_service.py::test_static_tokens_warn_that_they_are_for_local_use` | **Fixed** | N |
-| SR-14 | Developer workflow | Low | `.github/` | No automated dependency updates or advisory scanning. | Add Dependabot or Renovate for `uv.lock`, the Actions SHAs and the Docker digests, and add a `pip-audit` CI step. | Local | Open | N |
+| SR-14 | Developer workflow | Low | `.github/dependabot.yml`; `.github/workflows/audit.yml`; `Makefile` (`audit`) | No automated dependency updates or advisory scanning. | Done: Dependabot proposes weekly updates to `uv.lock`, the SHA-pinned Actions and the digest-pinned Dockerfile images. `make audit` runs `pip-audit` (a locked dev dependency) over every hashed requirement in `uv.lock`, and the audit workflow runs it on every change and weekly. | Local: `make audit` reports no known vulnerabilities across the lockfile; Dependabot's first run is Unverified | **Fixed** | N |
 | SR-15 | Gateway | High | `app.py` `_discover` | The startup tool re-check hid every catalog tool in the service tests, and the change failed lint. That was in uncommitted work at the first audit. | Done: the committed version passes lint and every service test. | Local: `test_service.py::test_hidden_tools_leak_no_schema_and_invalid_calls_are_recorded` | **Fixed** before commit (`9ed7e43`) | N |
 | SR-16 | Code quality | Low | `packages/service/src/stateway_service/app.py` (`ServiceDependencies`) | A docstring followed the wrong field. | Done: the docstring is back under `retain_local_records`. | Local (code) | **Fixed** in `cc3439a` | N |
 

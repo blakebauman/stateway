@@ -19,6 +19,7 @@ dependencies = [
 dev = [
     "hypothesis==6.170.27",
     "opentelemetry-sdk==1.45.2",
+    "pip-audit==2.10.1",
     "opentelemetry-semantic-conventions==0.66b2",
     "mypy==2.2.0",
     "pydantic==2.13.5",

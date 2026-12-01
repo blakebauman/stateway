@@ -68,6 +68,9 @@ make release        # isolated build and install check
 
 `make schemas` regenerates the format schemas, `make example` runs the offline example into
 `build/example`, and `make image-check` builds the service image and checks its user.
+`make audit` checks every locked dependency against known advisories; it queries PyPI, and CI
+runs it on every change and weekly. Dependabot (`.github/dependabot.yml`) proposes updates to
+`uv.lock`, the pinned Actions and the Dockerfile base images.
 
 Organize tests by the behavior they exercise. Pytest uses `--import-mode=importlib` and
 `asyncio_mode = "strict"`, so async tests need `@pytest.mark.asyncio`. Run one test with
