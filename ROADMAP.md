@@ -16,8 +16,8 @@
   `Approver` protocol later.
 - [x] Decision-log shipping: segments to S3-compatible or file storage, verifiable from
   storage alone, with an opt-in replica (`STATEWAY_DECISION_LOG_REPLICA`).
-- Local log retention: truncate shipped records while keeping the chain head, so the local
-  file does not grow without bound.
+- [x] Local log retention: compact shipped records behind an atomic anchor line, so the
+  local file stays bounded and still verifies.
 - [x] Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).
   A model-backed decider waits for eval evidence that it beats the rules.
 - Skill bundle signing; on-behalf-of identity propagation; tenant isolation beyond

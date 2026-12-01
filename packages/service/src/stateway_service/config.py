@@ -62,6 +62,8 @@ class ShippingConfig(BaseModel):
     log_id: str = "default"
     interval_seconds: float = Field(default=30, gt=0)
     max_records: int = Field(default=1000, ge=1, le=100_000)
+    retain_local_records: int | None = Field(default=10_000, ge=0)
+    """Shipped records to keep in the local log; ``None`` keeps everything."""
 
 
 class ServiceConfig(BaseModel):
@@ -161,6 +163,7 @@ def dependencies(
         approvers=dict(config.approvers),
         shippers=shippers,
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
+        retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
 
 

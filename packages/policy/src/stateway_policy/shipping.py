@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
-from .decision_log import DecisionLogError, verify_decision_lines
+from .decision_log import ANCHOR_SCHEMA, DecisionLogError, verify_decision_lines
 
 __all__ = [
     "FileObjectStore",
@@ -142,33 +142,64 @@ class SegmentShipper:
         checkpoint = _Checkpoint.read(self._checkpoint)
         self.status.shipped_sequence = checkpoint.next_sequence - 1
 
-    def _read_batch(self, checkpoint: _Checkpoint) -> tuple[bytes, int]:
-        """Return complete lines after the checkpoint and how many there are."""
+    def _read_batch(self, checkpoint: _Checkpoint) -> tuple[bytes, int, int]:
+        """Return the next complete records, their count, and the byte offset after them.
+
+        The stored offset is a hint. Compaction rewrites the file, so when the record at the
+        offset is not the expected sequence, the file is scanned from the start instead.
+        """
         if not self._log.exists():
-            return b"", 0
+            return b"", 0, checkpoint.offset
         with self._log.open("rb") as stream:
-            stream.seek(checkpoint.offset)
-            data = stream.read(self._max_bytes)
-        lines = data.split(b"\n")[:-1][: self._max_records]
+            for offset in (checkpoint.offset, 0):
+                stream.seek(offset)
+                data = stream.read(self._max_bytes)
+                try:
+                    batch, count, end = self._select(data, offset, checkpoint.next_sequence)
+                except ValueError, KeyError:
+                    if offset == 0:
+                        raise
+                    continue  # the hint points into a rewritten file; rescan from the start
+                if count or offset == 0:
+                    return batch, count, end
+        return b"", 0, checkpoint.offset
+
+    def _select(self, data: bytes, offset: int, next_sequence: int) -> tuple[bytes, int, int]:
+        chosen: list[bytes] = []
+        position = offset
+        end = offset
+        lines = data.split(b"\n")[:-1]
         if not lines and len(data) == self._max_bytes:
             raise DecisionLogError("A decision record exceeds the segment size limit")
-        return b"".join(line + b"\n" for line in lines), len(lines)
+        for line in lines:
+            position += len(line) + 1
+            raw = json.loads(line)
+            if not isinstance(raw, dict) or not isinstance(raw.get("sequence", 0), int):
+                raise ValueError("Not a decision log line")
+            if raw.get("schema") == ANCHOR_SCHEMA or raw["sequence"] < next_sequence:
+                if not chosen:
+                    end = position
+                continue
+            if raw["sequence"] != next_sequence + len(chosen):
+                if not chosen and offset != 0:
+                    return b"", 0, offset  # stale offset: rescan from the start
+                raise DecisionLogError("Local decision log sequence does not match the checkpoint")
+            chosen.append(line + b"\n")
+            end = position
+            if len(chosen) == self._max_records:
+                break
+        return b"".join(chosen), len(chosen), end
 
     async def ship_once(self) -> int:
         """Ship at most one segment. Return the number of records shipped."""
         checkpoint = await asyncio.to_thread(_Checkpoint.read, self._checkpoint)
-        data, count = await asyncio.to_thread(self._read_batch, checkpoint)
+        data, count, end = await asyncio.to_thread(self._read_batch, checkpoint)
         if count == 0:
             return 0
         first = checkpoint.next_sequence
         last = first + count - 1
-        sequences = [json.loads(line)["sequence"] for line in data.splitlines()]
-        if sequences != list(range(first, last + 1)):
-            raise DecisionLogError("Local decision log sequence does not match the checkpoint")
         await self._store.put(f"{self._prefix}/{first:012d}-{last:012d}.jsonl", data)
-        await asyncio.to_thread(
-            _Checkpoint(checkpoint.offset + len(data), last + 1).write, self._checkpoint
-        )
+        await asyncio.to_thread(_Checkpoint(end, last + 1).write, self._checkpoint)
         self.status.shipped_sequence = last
         self.status.segments += 1
         return count

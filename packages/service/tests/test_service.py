@@ -519,3 +519,22 @@ async def test_service_ships_on_shutdown_and_replica_is_opt_in(tmp_path: Path) -
     with pytest.raises(ConfigurationError, match="REPLICA needs"):
         no_shipping = config.model_copy(update={"shipping": None})
         dependencies(no_shipping, replica_env)
+
+
+@pytest.mark.asyncio
+async def test_service_compacts_shipped_records_on_shutdown(tmp_path: Path) -> None:
+    path = shipping_config(tmp_path, tmp_path / "primary")
+    path.write_text(
+        path.read_text().replace(
+            "interval_seconds = 60", "interval_seconds = 60\nretain_local_records = 1"
+        )
+    )
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    service = dependencies(load_config(path), env)
+    async with running(service, {"authorization": f"Bearer {TOKEN}"}) as http:
+        body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+        for _ in range(4):
+            assert (await http.post("/v1/decisions", json=body)).status_code == 200
+    local = tmp_path / "logs" / "decisions.jsonl"
+    assert [r.sequence for r in read_decisions(local)] == [3]
+    assert await verify_segments(FileObjectStore(tmp_path / "primary"), log_id="node-1") == 4

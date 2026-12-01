@@ -15,8 +15,10 @@ from .approvals import ApprovalOutcome
 from .pdp import Decision, DecisionRequest
 
 __all__ = [
+    "ANCHOR_SCHEMA",
     "DECISION_SCHEMA",
     "GENESIS_HASH",
+    "DecisionAnchor",
     "DecisionLog",
     "DecisionLogError",
     "DecisionRecord",
@@ -26,6 +28,7 @@ __all__ = [
 ]
 
 DECISION_SCHEMA: Final = "stateway.decision.v1"
+ANCHOR_SCHEMA: Final = "stateway.decision.anchor.v1"
 GENESIS_HASH = "sha256:" + "0" * 64
 
 
@@ -45,6 +48,24 @@ class DecisionRecord(BaseModel):
     approval: ApprovalOutcome | None = None
     prev_hash: str
     hash: str
+
+
+class DecisionAnchor(BaseModel):
+    """First line of a compacted log: where the kept records continue the chain."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    schema_: Literal["stateway.decision.anchor.v1"] = Field(default=ANCHOR_SCHEMA, alias="schema")
+    sequence: int = Field(ge=0)
+    prev_hash: str
+    compacted_at: datetime
+
+
+def _parse(line: str) -> DecisionRecord | DecisionAnchor:
+    raw = json.loads(line)
+    if isinstance(raw, dict) and raw.get("schema") == ANCHOR_SCHEMA:
+        return DecisionAnchor.model_validate(raw)
+    return DecisionRecord.model_validate(raw)
 
 
 def _digest(record: dict[str, object]) -> str:
@@ -69,10 +90,65 @@ class DecisionLog:
     def _tail(self) -> tuple[int, str]:
         if not self.path.exists():
             return 0, GENESIS_HASH
-        records = list(read_decisions(self.path))
-        if not records:
-            return 0, GENESIS_HASH
-        return records[-1].sequence + 1, records[-1].hash
+        sequence, last_hash = 0, GENESIS_HASH
+        with self.path.open(encoding="utf-8") as stream:
+            for line in stream:
+                entry = _parse(line)
+                if isinstance(entry, DecisionAnchor):
+                    sequence, last_hash = entry.sequence, entry.prev_hash
+                else:
+                    sequence, last_hash = entry.sequence + 1, entry.hash
+        return sequence, last_hash
+
+    def compact(self, through_sequence: int) -> int:
+        """Remove records up to and including ``through_sequence``. Return how many.
+
+        The rewritten file starts with an anchor that carries the chain forward, and it
+        replaces the old file atomically, so a crash leaves either the old log or the new
+        one. Only compact records that every shipping destination has already shipped.
+        """
+        with self._lock:
+            if not self.path.exists():
+                return 0
+            lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+            entries = [_parse(line) for line in lines]
+            records = [e for e in entries if isinstance(e, DecisionRecord)]
+            removed = [r for r in records if r.sequence <= through_sequence]
+            if not removed:
+                return 0
+            if through_sequence >= self._sequence:
+                raise DecisionLogError("Cannot compact records that have not been written")
+            anchor = DecisionAnchor(
+                sequence=removed[-1].sequence + 1,
+                prev_hash=removed[-1].hash,
+                compacted_at=datetime.now(UTC),
+            )
+            kept = [
+                line
+                for line, entry in zip(lines, entries, strict=True)
+                if isinstance(entry, DecisionRecord) and entry.sequence > through_sequence
+            ]
+            temporary = self.path.with_name(self.path.name + ".compacting")
+            try:
+                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    os.write(descriptor, (anchor.model_dump_json(by_alias=True) + "\n").encode())
+                    os.write(descriptor, "".join(kept).encode())
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+                os.replace(temporary, self.path)
+                directory = os.open(self.path.parent, os.O_RDONLY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+            except OSError as error:
+                temporary.unlink(missing_ok=True)
+                raise DecisionLogError(
+                    f"Decision log compaction failed: {error.strerror}"
+                ) from None
+            return len(removed)
 
     def append(
         self,
@@ -111,28 +187,42 @@ class DecisionLog:
 
 
 def read_decisions(path: Path) -> Iterator[DecisionRecord]:
+    """Yield decision records, skipping a compaction anchor."""
     with path.open(encoding="utf-8") as stream:
         for line in stream:
-            yield DecisionRecord.model_validate_json(line)
+            entry = _parse(line)
+            if isinstance(entry, DecisionRecord):
+                yield entry
 
 
 def verify_decision_lines(lines: Iterable[str]) -> int:
-    """Check sequence numbers and the hash chain over records in order. Return the count."""
+    """Check sequence numbers and the hash chain over records in order. Return the count of
+    records. A compaction anchor on the first line sets where the chain starts."""
     expected_prev = GENESIS_HASH
+    expected_sequence = 0
     count = 0
     for number, line in enumerate(lines):
         try:
             raw = json.loads(line)
-            record = DecisionRecord.model_validate(raw)
+            entry = _parse(line)
         except ValueError:
             raise DecisionLogError(f"Record {number} is not a valid decision record") from None
-        if record.sequence != number:
-            raise DecisionLogError(f"Record {number} has sequence {record.sequence}")
+        if isinstance(entry, DecisionAnchor):
+            if number != 0:
+                raise DecisionLogError("A compaction anchor may only be the first line")
+            expected_prev, expected_sequence = entry.prev_hash, entry.sequence
+            continue
+        record = entry
+        if record.sequence != expected_sequence:
+            raise DecisionLogError(
+                f"Record {number} has sequence {record.sequence}, expected {expected_sequence}"
+            )
         if record.prev_hash != expected_prev:
             raise DecisionLogError(f"Record {number} does not chain to its predecessor")
         if _digest(raw) != record.hash:
             raise DecisionLogError(f"Record {number} was modified")
         expected_prev = record.hash
+        expected_sequence += 1
         count += 1
     return count
 

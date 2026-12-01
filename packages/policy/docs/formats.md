@@ -20,6 +20,16 @@ whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followe
 deletions and reordering are detected. Shadow records share the log and carry
 `mode: "shadow"`; replay ignores them.
 
+## `stateway.decision.anchor.v1` (compacted logs)
+
+Schema: [decision-anchor.schema.json](decision-anchor.schema.json).
+`DecisionLog.compact(through_sequence)` removes records up to that sequence. It rewrites the
+file atomically with an anchor as the first line: `sequence` is the first kept record's
+sequence, and `prev_hash` is the hash of the last removed record. Verification and
+`DecisionLog` start the chain from the anchor; `read_decisions()` skips it. An anchor
+anywhere but the first line fails verification. Anchors are never shipped. The complete
+history is the shipped segments.
+
 ## Shipped segments
 
 `SegmentShipper` copies runs of complete records from a local log into objects named

@@ -54,6 +54,8 @@ print(decision.explain())
     (`FileObjectStore` here; an S3-compatible store is in `stateway-service`).
   - Shipping fails open: the local fsync still gates every action.
   - `verify_segments()` checks the chain across shipped segments.
+  - `DecisionLog.compact()` drops shipped records locally and leaves an anchor line, so
+    the trimmed log still verifies and new appends continue the chain.
 - **Shadow and replay:** decide with a second `PolicyDecisionPoint(mode="shadow")`, or
   `replay(read_decisions(path), candidate)` to see which recorded decisions would change.
 

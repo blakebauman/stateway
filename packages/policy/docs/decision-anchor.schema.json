@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "description": "First line of a compacted log: where the kept records continue the chain.",
+  "properties": {
+    "compacted_at": {
+      "format": "date-time",
+      "title": "Compacted At",
+      "type": "string"
+    },
+    "prev_hash": {
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "schema": {
+      "const": "stateway.decision.anchor.v1",
+      "default": "stateway.decision.anchor.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "sequence": {
+      "minimum": 0,
+      "title": "Sequence",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "sequence",
+    "prev_hash",
+    "compacted_at"
+  ],
+  "title": "DecisionAnchor",
+  "type": "object"
+}

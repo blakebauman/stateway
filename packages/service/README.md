@@ -64,6 +64,12 @@ range, so `stateway_policy.verify_segments()` can verify the chain from storage 
   configuration or an instance role, never from this file.
 - **Several service instances.** Give each its own `log_id`.
 
+**Local retention.** Once every destination, including the replica, has shipped a record,
+the service compacts the local log down to `retain_local_records` shipped records (default
+10,000; `0` keeps only unshipped records). It runs every `interval_seconds` and on shutdown.
+The trimmed file starts with an anchor line, so it still verifies, and the full history
+lives in the shipped segments.
+
 **Replica (off by default).** Set `STATEWAY_DECISION_LOG_REPLICA` to a second destination
 URL, plus `STATEWAY_DECISION_LOG_REPLICA_ENDPOINT` and `STATEWAY_DECISION_LOG_REPLICA_REGION`
 if it needs them. The replica ships independently with its own checkpoint, so one failing
@@ -99,6 +105,7 @@ endpoint_url = "https://storage.example.com"  # omit for AWS S3
 region = "auto"
 log_id = "stateway-1"
 interval_seconds = 30
+retain_local_records = 10000
 
 [auth]
 mode = "jwt"

@@ -50,7 +50,7 @@ class Enforcer:
         shadow: PolicyDecisionPoint | None = None,
     ) -> None:
         self.pdp = pdp
-        self._log = log
+        self.log = log
         self._approver = approver if approver is not None else DenyAllApprover()
         self._timeout = approval_timeout_seconds
         self._shadow = shadow
@@ -75,7 +75,7 @@ class Enforcer:
             decision = self.pdp.decide(request, decision_id=decision_id)
         if self._shadow is not None:
             shadow = self._shadow.decide(request, decision_id=f"{decision_id}_shadow")
-            self._log.append(request, shadow, final_outcome=_final(shadow.outcome, None))
+            self.log.append(request, shadow, final_outcome=_final(shadow.outcome, None))
         approval: ApprovalOutcome | None = None
         if decision.outcome == "escalate":
             approval = await request_approval(
@@ -91,7 +91,7 @@ class Enforcer:
                 timeout_seconds=self._timeout,
             )
         final = _final(decision.outcome, approval)
-        record = self._log.append(request, decision, final_outcome=final, approval=approval)
+        record = self.log.append(request, decision, final_outcome=final, approval=approval)
         return Enforcement(decision, final, approval, record)
 
 

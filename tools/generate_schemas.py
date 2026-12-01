@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 from stateway_gateway import CatalogFile
 from stateway_harness import Recording
-from stateway_policy import DecisionRecord, PolicyBundle, RegistrySnapshot
+from stateway_policy import DecisionAnchor, DecisionRecord, PolicyBundle, RegistrySnapshot
 from stateway_skills import BundleManifest
 from stateway_telemetry import trace_event_adapter
 
@@ -29,6 +29,9 @@ def schemas() -> dict[Path, dict[str, object]]:
         },
         ROOT / "packages/policy/docs/decision.schema.json": _model(
             DecisionRecord, "stateway.decision.v1"
+        ),
+        ROOT / "packages/policy/docs/decision-anchor.schema.json": _model(
+            DecisionAnchor, "stateway.decision.anchor.v1"
         ),
         ROOT / "packages/policy/docs/policy-bundle.schema.json": _model(
             PolicyBundle, "stateway.policy.bundle.v1"

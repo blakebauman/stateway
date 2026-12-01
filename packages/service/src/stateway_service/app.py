@@ -15,6 +15,7 @@ checked against the agent's declared intents like any other policy input.
 
 import asyncio
 import json
+import logging
 import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -49,6 +50,7 @@ from .identity import IdentityMap, IdentityVerifier
 
 __all__ = ["DecisionApiRequest", "ServiceDependencies", "build_app"]
 
+_log = logging.getLogger(__name__)
 _PUBLIC = frozenset({"/health", "/ready"})
 _AGENT_KEY = "stateway_agent"
 _APPROVER_KEY = "stateway_approver"
@@ -85,6 +87,8 @@ class ServiceDependencies:
     """Verified subjects allowed to decide escalations, mapped to approver names."""
     shippers: tuple[SegmentShipper, ...] = ()
     ship_interval_seconds: float = 30
+    retain_local_records: int | None = None
+    """Compact the local log down to this many shipped records. Needs shippers."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -345,6 +349,23 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             {"decision_id": decision_id, "status": "approved" if body.approved else "denied"}
         )
 
+    async def _compact_shipped() -> None:
+        """Drop local records every destination has shipped, keeping the newest few."""
+        if not deps.shippers or deps.retain_local_records is None:
+            return
+        shipped = min(shipper.status.shipped_sequence for shipper in deps.shippers)
+        through = shipped - deps.retain_local_records
+        if through >= 0:
+            try:
+                await asyncio.to_thread(deps.enforcer.log.compact, through)
+            except DecisionLogError:
+                _log.warning("Decision log compaction failed; will retry")
+
+    async def _retention_loop() -> None:
+        while True:
+            await asyncio.sleep(deps.ship_interval_seconds)
+            await _compact_shipped()
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         if deps.approvals is not None:
@@ -357,6 +378,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 asyncio.create_task(shipper.run(interval_seconds=deps.ship_interval_seconds))
                 for shipper in deps.shippers
             ]
+            if deps.shippers and deps.retain_local_records is not None:
+                tasks.append(asyncio.create_task(_retention_loop()))
             try:
                 yield
             finally:
@@ -368,6 +391,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                         await shipper.flush()
                     except Exception as error:
                         shipper.status.last_error = type(error).__name__
+                await _compact_shipped()
 
     app = Starlette(
         routes=[

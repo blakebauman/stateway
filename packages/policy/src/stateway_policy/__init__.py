@@ -19,7 +19,9 @@ from .cedar import (
     compile_bundle,
 )
 from .decision_log import (
+    ANCHOR_SCHEMA,
     DECISION_SCHEMA,
+    DecisionAnchor,
     DecisionLog,
     DecisionLogError,
     DecisionRecord,
@@ -62,6 +64,7 @@ from .shipping import (
 )
 
 __all__ = [
+    "ANCHOR_SCHEMA",
     "DECISION_SCHEMA",
     "SKILL_TOOL",
     "AgentRecord",
@@ -76,6 +79,7 @@ __all__ = [
     "Constraint",
     "Decider",
     "Decision",
+    "DecisionAnchor",
     "DecisionLog",
     "DecisionLogError",
     "DecisionRecord",
