@@ -122,3 +122,22 @@ async def test_failures_are_reported_per_case() -> None:
     report = await run_suite("s", [case], wrong)
     failures = report.results[0]["failures"]
     assert isinstance(failures, list) and len(failures) == 3
+
+
+@pytest.mark.asyncio
+async def test_loading_the_skill_is_not_counted_against_it() -> None:
+    """Regression: the load_skill call made every skill lose to a model that already did the
+    task, because it counted as an extra, unexpected step."""
+    case = GoldenCase(id="c", prompt="q", intent="answer", expected_tools=("list_docs", "read_doc"))
+
+    async def with_skill(case: GoldenCase) -> RunResult:
+        return result("load_skill", "list_docs", "read_doc")
+
+    async def without_skill(case: GoldenCase) -> RunResult:
+        return result("list_docs", "read_doc")
+
+    suite = await run_suite("s", [case], with_skill)
+    assert suite.results[0]["trajectory_score"] == 1.0
+    ablation = await ablate([case], with_skill=with_skill, without_skill=without_skill)
+    assert (ablation.ties, ablation.win_rate) == (1, 0.5)
+    assert ablation.tool_calls_with == ablation.tool_calls_without == 2
