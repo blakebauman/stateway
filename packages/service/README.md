@@ -176,6 +176,16 @@ limit. `stateway serve` accepts at most `max_concurrent_requests` connections an
 once (100 by default) and answers `503` beyond that. A call waiting for approval holds its
 slot until it is decided, so raise the limit if many approvals can be pending at once.
 
+## Skills
+
+With a `[skills]` section, the service serves a skill bundle. An agent that has skills assigned
+in the registry sees a `load_skill` tool whose description lists its skills' names and
+summaries. Loading a skill is decided like any other call, so only assigned skills load and
+every load is recorded with the skill name. The bundle must be trusted by its pinned
+`bundle_digest`, a signature from one of `trusted_keys`, or both, or the service doesn't start.
+Each skill body is checked against the bundle again when it's served; a changed file is
+refused, and its path goes only to the log. Changing the bundle needs a restart.
+
 ## Revoking agents and tools
 
 The `[revoked]` section is the kill switch. A listed agent or tool is denied with
@@ -219,6 +229,11 @@ docs-assistant = ["list_docs", "read_doc", "write_doc"]
 
 [approvers]
 "lead@example.com" = "Docs lead"
+
+[skills]                                     # optional: serve load_skill
+bundle = "skills-bundle"
+bundle_digest = "sha256:..."                  # pin, or trust a signature, or both
+trusted_keys = { skills-2026 = "skills-signing.pub.pem" }
 
 [revoked]                                    # kill switch; SIGHUP applies changes
 agents = []

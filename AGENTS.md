@@ -21,8 +21,8 @@ Seven packages live under `packages/`; dependencies point down this list:
 - `stateway-harness`: agent loop, `ModelProvider` protocol, `PolicyGuard` (the PEP) and skill
   loading. Depends on the four below it.
 - `stateway-evals`: depends on harness and skills.
-- `stateway-service`: central mode (`stateway serve`, `Dockerfile`). Depends on gateway, policy
-  and telemetry. `stateway_policy.Enforcer` is the single enforcement path shared with the harness.
+- `stateway-service`: central mode (`stateway serve`, `Dockerfile`). Depends on gateway, policy,
+  skills and telemetry. `stateway_policy.Enforcer` is the single enforcement path shared with the harness.
 - `stateway-policy`: registry, Cedar compilation (`cedar.py`), decision point (`pdp.py`),
   hash-chained `DecisionLog`, approvals and replay. No workspace dependencies.
 - `stateway-gateway`: MCP tool catalog and gateway. No workspace dependencies.

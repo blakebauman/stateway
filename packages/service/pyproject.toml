@@ -11,6 +11,7 @@ dependencies = [
     "boto3==1.44.15",
     "stateway-gateway==0.0.0",
     "stateway-policy==0.0.0",
+    "stateway-skills==0.0.0",
     "stateway-telemetry==0.0.0",
     "jsonschema==4.26.0",
     "mcp==2.3.0",
@@ -26,6 +27,7 @@ stateway = "stateway_service.cli:main"
 [tool.uv.sources]
 stateway-gateway = { workspace = true }
 stateway-policy = { workspace = true }
+stateway-skills = { workspace = true }
 stateway-telemetry = { workspace = true }
 
 [build-system]

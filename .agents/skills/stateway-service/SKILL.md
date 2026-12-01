@@ -44,6 +44,11 @@ They reuse `shipping_destinations` from `config.py`, which also builds the shipp
 verified destination is always the one the service ships to. Exit codes are part of the
 contract: 0 verified, 1 a check failed, 2 unusable arguments or config.
 
+With `[skills]`, `dependencies` loads the bundle through `SkillBundle.load` (pinned digest
+and/or trusted keys) and `app.py` serves `load_skill` itself: listed only for agents with
+assigned skills, decided by the `agent:<id>/skills` policy like any call, and refused if
+`SkillBundle.body` finds a changed file. Keep skill loads on the decision path.
+
 `/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
 shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
 every shipper and compacts shipped records. The optional replica is off unless

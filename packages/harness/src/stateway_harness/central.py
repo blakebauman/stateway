@@ -7,8 +7,8 @@ harness therefore doesn't decide again: ``CentralService.guard`` passes calls th
 run result show what the service decided.
 
 The caller's identity comes from its token, and the service takes any delegated user from it
-too, so ``Session.on_behalf_of`` isn't sent. Only tools the service offers can be called;
-skills aren't loaded in central mode.
+too, so ``Session.on_behalf_of`` isn't sent. Only tools the service offers can be called.
+Skills come from the service too: it offers ``load_skill`` for the agent's assigned skills.
 """
 
 from collections.abc import Mapping

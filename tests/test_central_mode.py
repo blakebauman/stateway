@@ -21,9 +21,16 @@ from stateway_harness import (
     RunResult,
     Session,
     ToolCall,
+    ToolMessage,
 )
 from stateway_policy import read_decisions
-from stateway_service import ServiceDependencies, build_app, dependencies, load_config
+from stateway_service import (
+    ConfigurationError,
+    ServiceDependencies,
+    build_app,
+    dependencies,
+    load_config,
+)
 from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 from examples.governed_docs.docs_server import SAMPLE_DOCUMENTS, build_docs_server
@@ -31,6 +38,7 @@ from tools.local_service import provision
 from tools.local_token import mint
 
 BASE = "http://127.0.0.1:8080"
+EXAMPLE_SKILLS = Path(__file__).parents[1] / "examples" / "governed_docs" / "skills"
 
 
 def _service(tmp_path: Path, documents: dict[str, str]) -> ServiceDependencies:
@@ -97,23 +105,35 @@ async def test_the_service_decides_and_the_harness_reports_it(tmp_path: Path) ->
         ("read_doc", {"path": "docs/oncall.md"}),
         ("write_doc", {"path": "docs/oncall.md", "content": "changed"}),
         ("load_skill", {"skill": "answer-from-docs"}),
+        ("load_skill", {"skill": "deploy-production"}),
+        ("delete_doc", {"path": "docs/oncall.md"}),
     )
     async with _running(service) as transport:
         result, sink = await _run(transport, token, "answer_question", recording)
-    read, write, skill = result.tool_calls
+    read, write, skill, unassigned, hidden = result.tool_calls
     assert read.executed and read.verdict.reason_code == "permitted"
     assert not write.executed and write.verdict.reason_code == "out_of_intent"
-    assert not skill.executed and skill.verdict.reason_code == "unknown_tool"
+    assert skill.executed and skill.verdict.reason_code == "permitted"
+    assert not unassigned.executed and unassigned.verdict.reason_code == "skill_not_assigned"
+    assert not hidden.executed and hidden.verdict.reason_code == "unknown_tool"
     assert documents == SAMPLE_DOCUMENTS, "the denied write never reached the docs server"
+    body = (EXAMPLE_SKILLS / "answer-from-docs" / "SKILL.md").read_text(encoding="utf-8")
+    served = [m.content for m in result.messages if isinstance(m, ToolMessage)][2]
+    assert served.strip() and served.strip() in body, "the skill body came from the bundle"
     recorded = list(read_decisions(tmp_path / "data" / "decisions.jsonl"))
     assert [r.decision.decision_id for r in recorded] == [
         read.verdict.decision_id,
         write.verdict.decision_id,
-    ], "the service recorded each call once; the unknown tool never left the harness"
+        skill.verdict.decision_id,
+        unassigned.verdict.decision_id,
+    ], "the service recorded each call once; the hidden tool never left the harness"
+    assert recorded[2].request.inputs == {"skill": "answer-from-docs"}
     traced = [e for e in sink.events if isinstance(e, ToolCallTraced)]
     assert [(e.executed, e.reason_code) for e in traced] == [
         (True, "permitted"),
         (False, "out_of_intent"),
+        (True, "permitted"),
+        (False, "skill_not_assigned"),
         (False, "unknown_tool"),
     ]
 
@@ -176,3 +196,27 @@ async def test_the_central_example_runs_the_registry_agent(tmp_path: Path) -> No
     assert result.final_text == "done"
     system = provider.requests[0].messages[0].content
     assert "documentation assistant" in system, "the persona comes from the registry"
+
+
+@pytest.mark.asyncio
+async def test_served_skills_are_listed_verified_and_pinned(tmp_path: Path) -> None:
+    service = await asyncio.to_thread(_service, tmp_path, dict(SAMPLE_DOCUMENTS))
+    token = mint(tmp_path, intent="answer_question")
+    skill_file = tmp_path / "config" / "skills-bundle" / "skills" / "answer-from-docs" / "SKILL.md"
+    async with _running(service) as transport:
+        session = Session(intent="answer_question")
+        async with CentralService(BASE, token=token, session=session, transport=transport) as c:
+            listed = {d.name: d for d in c.tools.definitions("docs-assistant")}
+            skill_file.write_text(skill_file.read_text(encoding="utf-8") + "\nInjected.\n")
+            tampered = await c.call("load_skill", {"skill": "answer-from-docs"})
+    description = listed["load_skill"].description
+    assert "answer-from-docs" in description and "update-docs" in description
+    assert tampered.is_error and tampered.content == "Skill unavailable"
+    assert str(tmp_path) not in tampered.content, "the host path stays in the operator's log"
+
+    config = tmp_path / "config" / "service.test.toml"
+    text = config.read_text(encoding="utf-8")
+    pinned = text.split('bundle_digest = "', 2)[2].split('"', 1)[0]
+    config.write_text(text.replace(pinned, "sha256:" + "0" * 64), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="Skill bundle"):
+        dependencies(load_config(config), {})

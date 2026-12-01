@@ -26,6 +26,9 @@ trusted key by key ID, which is how rotation works. The harness records the sign
 `RunStarted` traces. The CLI is `python -m stateway_skills keygen | sign | verify`; private keys
 are written with mode 0600 and may be encrypted with `STATEWAY_SIGNING_KEY_PASSPHRASE`.
 
+The central service serves the same bundles through `load_skill` (`stateway-service`), so
+loading rules apply there too.
+
 Manifest and signature changes are format changes; follow
 [stateway-formats](../stateway-formats/SKILL.md). Run
 `uv run pytest packages/skills/tests` and
