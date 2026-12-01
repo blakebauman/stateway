@@ -96,15 +96,26 @@ make serve
 make token ARGS="--intent answer_question"                          # agent token
 make token ARGS="--intent update_docs --user dana@example.com"      # agent acting for a user
 make token ARGS="--approver"                                        # approver token
-curl -H "Authorization: Bearer $(make -s token ARGS=--approver)" http://127.0.0.1:8080/v1/approvals
+make approvals ARGS="list"                                          # act as the approver
+make approvals ARGS="approve dec_... --reason 'Checked the change'"
 docker compose -f deploy/local/compose.yaml exec stateway \
   stateway verify-log --config /etc/stateway/service.toml
 docker compose -f deploy/local/compose.yaml kill -s HUP stateway   # reload policy and [revoked]
 ```
 
-To run a Python agent against it, give the harness a `CentralService` (see
-[packages/harness/README.md](packages/harness/README.md)). A write under `update_docs` waits
-for an approver to approve it through `/v1/approvals`.
+To run the example agent with a real model, use `make agent`. It works with any
+OpenAI-compatible endpoint and defaults to a local [Ollama](https://ollama.com) at
+`http://127.0.0.1:11434/v1`; pick a model that supports tool calling.
+
+```sh
+make agent INTENT=answer_question MODEL=qwen3.6:27b PROMPT="How often does on-call rotate?"
+make agent INTENT=update_docs AS_USER=dana@example.com MODEL=qwen3.6:27b \
+  PROMPT="Update docs/oncall.md to say on-call rotates every Tuesday."
+```
+
+The `update_docs` write waits until an approver decides it with `make approvals` in another
+shell. Your own agents use the harness's `CentralService` (see
+[packages/harness/README.md](packages/harness/README.md)) or any MCP client.
 
 ## Security
 

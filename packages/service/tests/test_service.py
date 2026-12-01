@@ -1135,3 +1135,48 @@ async def test_identity_aware_proxy_tokens_verify_through_configuration(tmp_path
     assert wrong_header.status_code == 401, "only the IAP header is read"
     (record,) = read_decisions(tmp_path / "decisions.jsonl")
     assert record.request.agent_id == "docs"
+
+
+def test_approvals_command_calls_the_approver_routes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`stateway approvals` sends the token from STATEWAY_TOKEN, never from argv."""
+    import urllib.error
+    import urllib.request
+    from email.message import Message
+    from typing import cast
+
+    from stateway_service import cli
+
+    sent: list[urllib.request.Request] = []
+
+    class Reply(io.BytesIO):
+        def __enter__(self) -> Reply:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.close()
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> Reply:
+        sent.append(request)
+        if request.full_url.endswith("/gone"):
+            body = io.BytesIO(b'{"error": "not_pending"}')
+            raise urllib.error.HTTPError(request.full_url, 409, "Conflict", Message(), body)
+        return Reply(b'{"pending": []}' if request.get_method() == "GET" else b'{"ok": true}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.delenv("STATEWAY_TOKEN", raising=False)
+    assert cli.main(["approvals", "list"]) == 2, "no token, no request"
+    assert sent == []
+    monkeypatch.setenv("STATEWAY_TOKEN", "approver-token")
+    assert cli.main(["approvals", "--url", "http://svc:8080", "list"]) == 0
+    assert cli.main(["approvals", "approve", "dec_1", "--reason", "Looks right"]) == 0
+    assert cli.main(["approvals", "deny", "gone", "--reason", "Too late"]) == 1
+    listed, approved, denied = sent
+    assert listed.full_url == "http://svc:8080/v1/approvals" and listed.get_method() == "GET"
+    assert listed.get_header("Authorization") == "Bearer approver-token"
+    assert approved.full_url.endswith("/v1/approvals/dec_1")
+    assert json.loads(cast(bytes, approved.data)) == {"approved": True, "reason": "Looks right"}
+    assert json.loads(cast(bytes, denied.data))["approved"] is False
+    assert "409" in capsys.readouterr().err
+    assert cli.main(["approvals", "--url", "file:///etc/passwd", "list"]) == 2

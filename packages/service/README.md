@@ -47,6 +47,11 @@ a late approval cannot apply to it. Requests left pending when the service stops
 at startup. The approver's name and reason are written into the decision record. Without
 `approvals_db`, every escalation is denied.
 
+`stateway approvals list`, `stateway approvals approve ID --reason ...` and
+`stateway approvals deny ID --reason ...` call these routes as an approver. The token comes from
+`STATEWAY_TOKEN`, so it never appears in a command line, and `--url` (or `STATEWAY_URL`)
+names the service.
+
 MCP callers also send:
 
 | Header | Required | Meaning |
