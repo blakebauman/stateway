@@ -34,9 +34,10 @@ into a 500. `stateway serve` passes `max_concurrent_requests` to uvicorn as
 `limit_concurrency`.
 
 `SIGHUP` reloads the policy state: `_reloader` in `config.py` re-reads the config file and
-builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[revoked]`), and
-`_reload` in `app.py` re-discovers upstream tools against the new catalog before swapping all
-three in. Any failure keeps the current state. Add a setting to `_RELOADED` only if swapping it
+builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[revoked]`, and
+the `[skills]` bundle checked against its digest or keys), and `_reload` in `app.py`
+re-discovers upstream tools against the new catalog before swapping them all in. A tool call
+reads the served skills bundle once, so a reload never changes it mid-call. Any failure keeps the current state. Add a setting to `_RELOADED` only if swapping it
 at runtime is safe.
 
 `stateway verify-log` and `stateway verify-segments` in `cli.py` only read and take no lock.

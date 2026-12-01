@@ -2,6 +2,9 @@
 local stack: JWT tokens that bind the intent, a delegated user, and a human approval."""
 
 import asyncio
+import os
+import shutil
+import signal
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -31,6 +34,7 @@ from stateway_service import (
     dependencies,
     load_config,
 )
+from stateway_skills import build_bundle, load_private_key, load_skill, promote, sign_bundle_digest
 from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 from examples.governed_docs.docs_server import SAMPLE_DOCUMENTS, build_docs_server
@@ -41,7 +45,9 @@ BASE = "http://127.0.0.1:8080"
 EXAMPLE_SKILLS = Path(__file__).parents[1] / "examples" / "governed_docs" / "skills"
 
 
-def _service(tmp_path: Path, documents: dict[str, str]) -> ServiceDependencies:
+def _service(
+    tmp_path: Path, documents: dict[str, str], *, reloadable: bool = False
+) -> ServiceDependencies:
     """The local stack's generated config, with container paths moved into ``tmp_path`` and
     the docs server in process instead of over HTTP."""
     provision(tmp_path)
@@ -49,8 +55,9 @@ def _service(tmp_path: Path, documents: dict[str, str]) -> ServiceDependencies:
     text = (config / "service.toml").read_text(encoding="utf-8")
     text = text.replace("/etc/stateway/", f"{config}/")
     text = text.replace("/var/lib/stateway/", f"{tmp_path}/data/")
-    (config / "service.test.toml").write_text(text, encoding="utf-8")
-    service = dependencies(load_config(config / "service.test.toml"), {})
+    path = config / "service.test.toml"
+    path.write_text(text, encoding="utf-8")
+    service = dependencies(load_config(path), {}, config_path=path if reloadable else None)
     return replace(service, upstreams={"docs": build_docs_server(documents)})
 
 
@@ -220,3 +227,66 @@ async def test_served_skills_are_listed_verified_and_pinned(tmp_path: Path) -> N
     config.write_text(text.replace(pinned, "sha256:" + "0" * 64), encoding="utf-8")
     with pytest.raises(ConfigurationError, match="Skill bundle"):
         dependencies(load_config(config), {})
+
+
+def _publish_skills(tmp_path: Path, note: str) -> str:
+    """Publish a new signed skills bundle beside the provisioned one, with ``note`` appended to
+    answer-from-docs, and point the test config at it. Returns the new bundle's digest."""
+    source = tmp_path / "source"
+    shutil.copytree(EXAMPLE_SKILLS, source)
+    skill_md = source / "answer-from-docs" / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + f"\n{note}\n", encoding="utf-8")
+    entries = [
+        (skill, promote(skill, "domain", approved_by=("docs-lead",)))
+        for skill in (load_skill(source / name) for name in ("answer-from-docs", "update-docs"))
+    ]
+    root = tmp_path / "config" / "skills-bundle-2"
+    digest = build_bundle(entries, root)
+    key = load_private_key(tmp_path / "skills-signing-key.pem")
+    sign_bundle_digest(root, digest, key, "local-skills")
+    config = tmp_path / "config" / "service.test.toml"
+    text = config.read_text(encoding="utf-8")
+    old_digest = text.split("[skills]", 1)[1].split('bundle_digest = "', 1)[1].split('"', 1)[0]
+    text = text.replace('skills-bundle"', 'skills-bundle-2"').replace(old_digest, digest)
+    config.write_text(text, encoding="utf-8")
+    return digest
+
+
+async def _reloaded(transport: httpx2.ASGITransport, previous: object) -> object:
+    """Send SIGHUP to this process and wait until /ready reports a new reload result."""
+    async with httpx2.AsyncClient(transport=transport, base_url=BASE) as http:
+        os.kill(os.getpid(), signal.SIGHUP)
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            status = (await http.get("/ready")).json()["policy_reload"]
+            if status is not previous:
+                return status
+    raise AssertionError("the reload never finished")
+
+
+@pytest.mark.asyncio
+async def test_sighup_serves_a_new_skills_bundle_without_a_restart(tmp_path: Path) -> None:
+    """A new skills bundle used to need a restart, unlike the policy bundle and catalog. A
+    bundle that fails verification keeps the current one in service."""
+    service = await asyncio.to_thread(_service, tmp_path, dict(SAMPLE_DOCUMENTS), reloadable=True)
+    token = mint(tmp_path, intent="answer_question")
+    session = Session(intent="answer_question")
+    async with _running(service) as transport:
+        async with CentralService(BASE, token=token, session=session, transport=transport) as c:
+            before = await c.call("load_skill", {"skill": "answer-from-docs"})
+
+            await asyncio.to_thread(_publish_skills, tmp_path, "Revision two.")
+            assert await _reloaded(transport, None) is True
+            after = await c.call("load_skill", {"skill": "answer-from-docs"})
+
+            config = tmp_path / "config" / "service.test.toml"
+            text = await asyncio.to_thread(config.read_text, encoding="utf-8")
+            digest = text.split("[skills]", 1)[1].split('bundle_digest = "', 1)[1][:71]
+            await asyncio.to_thread(
+                config.write_text, text.replace(digest, "sha256:" + "0" * 64), encoding="utf-8"
+            )
+            assert await _reloaded(transport, True) is False
+            kept = await c.call("load_skill", {"skill": "answer-from-docs"})
+    assert not before.is_error and "Revision two." not in before.content
+    assert not after.is_error and "Revision two." in after.content
+    assert not kept.is_error and "Revision two." in kept.content, "a bad bundle changes nothing"

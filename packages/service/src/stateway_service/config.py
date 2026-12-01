@@ -164,7 +164,7 @@ class ServiceConfig(BaseModel):
 
 
 _RELOADED = frozenset(
-    {"policy_bundle", "policy_bundle_digest", "catalog", "catalog_digest", "revoked"}
+    {"policy_bundle", "policy_bundle_digest", "catalog", "catalog_digest", "revoked", "skills"}
 )
 """Settings a ``SIGHUP`` applies. Any other change needs a restart."""
 
@@ -241,7 +241,7 @@ def dependencies(
     config_path: Path | None = None,
 ) -> ServiceDependencies:
     """Build the service. With ``config_path``, ``SIGHUP`` re-reads that file and applies
-    its policy bundle, tool catalog and ``[revoked]`` section without a restart."""
+    its policy bundle, tool catalog, ``[revoked]`` and ``[skills]`` without a restart."""
     env = os.environ if environ is None else environ
     state = _policy_state(config)
     if overlap := set(config.identities) & set(config.approvers):
@@ -311,6 +311,7 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
         revocations=Revocations(
             agents=frozenset(config.revoked.agents), tools=frozenset(config.revoked.tools)
         ),
+        skills=_skill_bundle(config.skills) if config.skills is not None else None,
     )
 
 
