@@ -34,7 +34,7 @@ from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
 from stateway_policy import (
     ApprovalConflict,
@@ -90,9 +90,11 @@ class ServiceDependencies:
     shippers: tuple[SegmentShipper, ...] = ()
     ship_interval_seconds: float = 30
     retain_local_records: int | None = None
+    """Compact the local log down to this many shipped records. Needs shippers."""
+    max_request_bytes: int = 64 * 1024
+    """Largest request body accepted on any route, including ``/mcp``."""
     discovery_interval_seconds: float | None = 300
     """Re-check upstream tools against the approved catalog this often. None disables."""
-    """Compact the local log down to this many shipped records. Needs shippers."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -172,23 +174,56 @@ def _header(request: Any, name: str, default: str) -> str:
     return value if isinstance(value, str) and value else default
 
 
-_MAX_BODY = 64 * 1024
+class _BodyTooLarge(BaseException):
+    """Raised from ``receive`` when a body passes the limit. A ``BaseException``, so route
+    handlers that catch ``Exception`` (the MCP transport does) cannot turn it into a 500."""
 
 
-class _BodyTooLarge(ValueError):
-    pass
+class _BodyLimit:
+    """Pure ASGI middleware: reject request bodies over ``max_bytes`` on every route.
+
+    A declared ``Content-Length`` over the limit is refused before anything is read. A body
+    without one (chunked) is counted as it arrives and refused once it passes the limit.
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+        self._app = app
+        self._max = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        declared = dict(scope["headers"]).get(b"content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > self._max):
+            await _too_large(scope, receive, send)
+            return
+        received = 0
+        started = False
+
+        async def limited_receive() -> Message:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self._max:
+                    raise _BodyTooLarge
+            return message
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self._app(scope, limited_receive, tracking_send)
+        except* _BodyTooLarge:
+            if not started:
+                await _too_large(scope, receive, send)
 
 
-async def _limited_body(request: Request) -> bytes:
-    """Read at most 64 KiB; larger bodies are rejected without being buffered."""
-    chunks: list[bytes] = []
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > _MAX_BODY:
-            raise _BodyTooLarge("Request body is too large")
-        chunks.append(chunk)
-    return b"".join(chunks)
+async def _too_large(scope: Scope, receive: Receive, send: Send) -> None:
+    await JSONResponse({"error": "body_too_large"}, status_code=413)(scope, receive, send)
 
 
 def _error(text: str) -> types.CallToolResult:
@@ -323,9 +358,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if agent is None:
             return JSONResponse({"error": "unauthenticated"}, status_code=401)
         try:
-            body = DecisionApiRequest.model_validate_json(await _limited_body(request))
-        except _BodyTooLarge:
-            return JSONResponse({"error": "body_too_large"}, status_code=413)
+            body = DecisionApiRequest.model_validate_json(await request.body())
         except ValidationError as error:
             return JSONResponse(
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
@@ -376,9 +409,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if deps.approvals is None or not isinstance(approver, str):
             return JSONResponse({"error": "approvals_not_configured"}, status_code=404)
         try:
-            body = ApprovalDecisionBody.model_validate_json(await _limited_body(request))
-        except _BodyTooLarge:
-            return JSONResponse({"error": "body_too_large"}, status_code=413)
+            body = ApprovalDecisionBody.model_validate_json(await request.body())
         except ValidationError as error:
             return JSONResponse(
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
@@ -480,13 +511,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Mount("/", app=mcp_app),
         ],
         middleware=[
+            Middleware(_BodyLimit, max_bytes=deps.max_request_bytes),
             Middleware(
                 _Identity,
                 verifier=deps.verifier,
                 identities=deps.identities,
                 approvers=deps.approvers or {},
                 tenant_id=deps.tenant_id,
-            )
+            ),
         ],
         lifespan=lifespan,
     )

@@ -15,6 +15,7 @@ import boto3
 import httpx2
 import jwt
 import pytest
+import uvicorn
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -23,6 +24,7 @@ from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
+from pydantic import ValidationError
 from stateway_gateway import McpClientConnection, ToolCatalog, ToolDescriptor
 from stateway_policy import (
     AgentRecord,
@@ -47,6 +49,7 @@ from stateway_service import (
     IdentityMap,
     JwtVerifier,
     S3ObjectStore,
+    ServiceConfig,
     ServiceDependencies,
     ShippingConfig,
     StaticTokenVerifier,
@@ -799,3 +802,69 @@ async def test_caller_text_never_reaches_the_decision_log(tmp_path: Path) -> Non
     assert api.request.inputs == {"path": "a"}
     assert mcp.decision.reason_code == "intent_not_permitted"
     assert mcp.request.intent.startswith("sha256:") and mcp.request.run_id.startswith("sha256:")
+
+
+@pytest.mark.asyncio
+async def test_every_route_limits_body_size(tmp_path: Path) -> None:
+    """Regression for SR-2: /mcp had no body limit; only the JSON API routes did."""
+    headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "answer"}
+    base = await deps(tmp_path, {"a.md": "A"}, MemoryTraceSink())
+    service = replace(base, max_request_bytes=4096)
+    call = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "read_doc", "arguments": {"path": "a" * 8192}},
+    }
+    mcp_headers = {"accept": "application/json, text/event-stream"}
+
+    async def chunked(data: bytes) -> AsyncIterator[bytes]:
+        for start in range(0, len(data), 1024):
+            yield data[start : start + 1024]
+
+    async with running(service, headers) as http:
+        declared = await http.post("/mcp", json=call, headers=mcp_headers)
+        streamed = await http.post(
+            "/mcp", content=chunked(json.dumps(call).encode()), headers=mcp_headers
+        )
+        api = await http.post(
+            "/v1/decisions",
+            json={"tool": "read_doc", "intent": "answer", "inputs": {"x": "a" * 8192}},
+        )
+        async with mcp_session(http) as session:
+            small = await session.call_tool("read_doc", {"path": "a.md"})
+    assert declared.status_code == streamed.status_code == api.status_code == 413
+    assert declared.json() == {"error": "body_too_large"}
+    assert not small.is_error
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.inputs == {"path": "a.md"}
+
+
+def test_concurrency_and_body_limits_are_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CLI passes the concurrency limit to uvicorn, and both limits are bounded."""
+    from stateway_service import cli
+
+    captured: dict[str, object] = {}
+    config = ServiceConfig.model_validate(_minimal_config(tmp_path))
+    monkeypatch.setattr(cli, "load_config", lambda path: config)
+    monkeypatch.setattr(cli, "dependencies", lambda config: None)
+    monkeypatch.setattr(cli, "build_app", lambda deps: "app")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **options: captured.update(options))
+    assert cli.main(["serve", "--config", str(tmp_path / "service.toml")]) == 0
+    assert captured["limit_concurrency"] == 100
+    with pytest.raises(ValidationError):
+        ServiceConfig.model_validate(_minimal_config(tmp_path) | {"max_request_bytes": 10})
+    with pytest.raises(ValidationError):
+        ServiceConfig.model_validate(_minimal_config(tmp_path) | {"max_concurrent_requests": 0})
+
+
+def _minimal_config(tmp_path: Path) -> dict[str, object]:
+    return {
+        "policy_bundle": tmp_path / "b.json",
+        "policy_bundle_digest": "sha256:x",
+        "catalog": tmp_path / "c.json",
+        "decision_log": tmp_path / "d.jsonl",
+        "auth": {"mode": "static"},
+    }

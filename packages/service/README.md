@@ -103,6 +103,15 @@ URL, plus `STATEWAY_DECISION_LOG_REPLICA_ENDPOINT` and `STATEWAY_DECISION_LOG_RE
 if it needs them. The replica ships independently with its own checkpoint, so one failing
 store never holds back the other.
 
+## Request limits
+
+Every route, `/mcp` included, refuses a request body over `max_request_bytes` (64 KiB by
+default) with `413 {"error": "body_too_large"}`. A declared `Content-Length` over the limit
+is refused before the body is read, and a streamed body is refused as soon as it passes the
+limit. `stateway serve` accepts at most `max_concurrent_requests` connections and requests at
+once (100 by default) and answers `503` beyond that. A call waiting for approval holds its
+slot until it is decided, so raise the limit if many approvals can be pending at once.
+
 ## Configuration
 
 ```toml
@@ -116,6 +125,8 @@ decision_log = "/var/lib/stateway/decisions.jsonl"
 trace_log = "/var/lib/stateway/trace.jsonl"      # optional
 allowed_hosts = ["stateway.internal:*"]          # MCP DNS-rebinding protection
 approval_timeout_seconds = 300
+max_request_bytes = 65536                     # largest body on any route, /mcp included
+max_concurrent_requests = 100                 # more at once get 503; waiting approvals count
 approvals_db = "/var/lib/stateway/approvals.db"
 
 [servers]
