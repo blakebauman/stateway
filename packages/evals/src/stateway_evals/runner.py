@@ -61,13 +61,22 @@ class CaseResult:
 
 
 class SuiteReport(BaseModel):
+    """``cases`` counts distinct cases; ``trials`` counts runs (cases times repeats).
+    ``passed`` and ``pass_rate`` are over trials."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     suite: str
     cases: int
+    trials: int
     passed: int
     pass_rate: float = Field(ge=0, le=1)
     results: tuple[dict[str, object], ...]
+
+
+def _check_repeat(repeat: int) -> None:
+    if repeat < 1:
+        raise ValueError("repeat must be at least 1")
 
 
 def _grade(case: GoldenCase, run: RunResult) -> CaseResult:
@@ -100,24 +109,38 @@ def _grade(case: GoldenCase, run: RunResult) -> CaseResult:
     )
 
 
-async def run_suite(suite: str, cases: Sequence[GoldenCase], run: RunCase) -> SuiteReport:
-    results = [_grade(case, await run(case)) for case in cases]
-    passed = sum(result.passed for result in results)
+async def run_suite(
+    suite: str, cases: Sequence[GoldenCase], run: RunCase, *, repeat: int = 1
+) -> SuiteReport:
+    """Grade each case ``repeat`` times. Models aren't deterministic, so repeats measure how
+    often a case passes rather than whether one sample did."""
+    _check_repeat(repeat)
+    per_case = [[_grade(case, await run(case)) for _ in range(repeat)] for case in cases]
+    passed = sum(result.passed for results in per_case for result in results)
+    trials = len(cases) * repeat
     return SuiteReport(
         suite=suite,
-        cases=len(results),
+        cases=len(cases),
+        trials=trials,
         passed=passed,
-        pass_rate=passed / len(results) if results else 0.0,
-        results=tuple(
-            {
-                "case": result.case_id,
-                "passed": result.passed,
-                "trajectory_score": result.trajectory.score,
-                "failures": list(result.failures),
-            }
-            for result in results
-        ),
+        pass_rate=passed / trials if trials else 0.0,
+        results=tuple(_case_summary(results) for results in per_case),
     )
+
+
+def _case_summary(results: Sequence[CaseResult]) -> dict[str, object]:
+    passes = sum(result.passed for result in results)
+    failures = dict.fromkeys(failure for result in results for failure in result.failures)
+    return {
+        "case": results[0].case_id,
+        "passed": passes == len(results),
+        "passes": passes,
+        "runs": len(results),
+        "trajectory_score": round(
+            sum(result.trajectory.score for result in results) / len(results), 6
+        ),
+        "failures": list(failures),
+    }
 
 
 class Judge(Protocol):
@@ -146,9 +169,12 @@ class TrajectoryJudge:
 
 
 class AblationReport(BaseModel):
+    """``cases`` counts distinct cases; wins, losses and ties are over ``trials``."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     cases: int
+    trials: int
     wins: int
     losses: int
     ties: int
@@ -165,12 +191,15 @@ async def ablate(
     with_skill: RunCase,
     without_skill: RunCase,
     judge: Judge | None = None,
+    repeat: int = 1,
 ) -> AblationReport:
-    """Replay each case with and without the skill. Ties count as half a win."""
+    """Replay each case with and without the skill, ``repeat`` times. Each pair of runs is
+    judged separately, and ties count as half a win."""
+    _check_repeat(repeat)
     chooser = judge if judge is not None else TrajectoryJudge()
     wins = losses = ties = 0
     totals = [0, 0, 0, 0]
-    for case in cases:
+    for case in [case for case in cases for _ in range(repeat)]:
         a = _grade(case, await with_skill(case))
         b = _grade(case, await without_skill(case))
         totals = [
@@ -186,13 +215,14 @@ async def ablate(
                 losses += 1
             case "tie":
                 ties += 1
-    count = len(cases)
+    trials = len(cases) * repeat
     return AblationReport(
-        cases=count,
+        cases=len(cases),
+        trials=trials,
         wins=wins,
         losses=losses,
         ties=ties,
-        win_rate=(wins + ties / 2) / count if count else 0.0,
+        win_rate=(wins + ties / 2) / trials if trials else 0.0,
         tool_calls_with=totals[0],
         tool_calls_without=totals[1],
         tool_errors_with=totals[2],
@@ -201,7 +231,8 @@ async def ablate(
 
 
 def to_evidence(skill: Skill, suite: SuiteReport, ablation: AblationReport | None) -> EvalEvidence:
-    """Bind eval results to the exact skill digest they were measured on."""
+    """Bind eval results to the exact skill digest they were measured on. ``cases`` counts
+    distinct cases, so repeats raise confidence in the rates but never the case count."""
     return EvalEvidence(
         skill=skill.name,
         skill_digest=skill.digest,

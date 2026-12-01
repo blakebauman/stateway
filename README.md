@@ -122,7 +122,8 @@ with every skill and once with the skill under test removed, and the report give
 skill's `EvalEvidence` for its digest and whether it would pass promotion to the `core`
 tier. Writes are denied in evals, so the update cases check that the assistant reads first
 and reports the denial. Add `SKILL=update-docs` to evaluate one skill. Models aren't
-deterministic, so repeat a close result before acting on it. Your own agents use the harness's `CentralService` (see
+deterministic, so `REPEAT=3` runs every case three times and averages the rates; the
+evidence still counts distinct cases. Your own agents use the harness's `CentralService` (see
 [packages/harness/README.md](packages/harness/README.md)) or any MCP client.
 
 ## Security

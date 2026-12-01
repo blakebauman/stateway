@@ -115,3 +115,15 @@ async def test_a_write_attempted_while_answering_fails_its_case(tmp_path: Path) 
     assert isinstance(skills, dict)
     failures = skills["answer-from-docs"]["suite"]["results"][0]["failures"]
     assert "denied ['write_doc'], expected []" in failures
+
+
+@pytest.mark.asyncio
+async def test_repeats_run_every_case_again(tmp_path: Path) -> None:
+    cases = {"update-docs": GOLDEN_CASES["update-docs"]}
+    report = await evaluate(ScriptedModel(), "scripted", tmp_path, cases, repeat=2)
+    skills = report["skills"]
+    assert report["repeat"] == 2 and isinstance(skills, dict)
+    suite, ablation = skills["update-docs"]["suite"], skills["update-docs"]["ablation"]
+    assert (suite["cases"], suite["trials"], suite["pass_rate"]) == (3, 6, 1.0)
+    assert (ablation["trials"], ablation["wins"]) == (6, 6)
+    assert skills["update-docs"]["evidence"]["cases"] == 3
