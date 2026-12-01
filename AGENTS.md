@@ -13,8 +13,8 @@ Use `stateway` for the project and CLI. Python imports use `stateway_*`, distrib
 
 ## Workspace
 
-Use Python 3.14 and uv >= 0.11.29; CI pins uv 0.12.10. Run `uv sync --locked` after changing
-dependencies.
+Use Python 3.14 and uv >= 0.11.29; CI and the service image pin uv 0.13.10. Run
+`uv sync --locked` after changing dependencies.
 
 Seven packages live under `packages/`; dependencies point down this list:
 
