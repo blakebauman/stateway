@@ -22,6 +22,8 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
    - `jwt` mode: a signed JWT from an identity-aware proxy in front of the service.
      Signature, `exp`, `aud` and `iss` are required, and only asymmetric algorithms are
      accepted. The token is read from `Authorization: Bearer` or from a configured header.
+     Keys come from `jwks_url`, or from a JWK set file (`jwks_file`) for fixed keys such as
+     the local development stack.
    - `static` mode: bearer tokens for local use. The service holds only their SHA-256 hashes,
      read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs. The tokens don't
      expire, so the service logs a warning at startup in this mode.
@@ -83,7 +85,7 @@ intent for the session, and the agent can't change it without a new token. A tok
 the claim is rejected (401). A request that names a different intent is denied as
 `intent_mismatch` and recorded. Repeating the token's intent, or omitting it, is fine.
 `intent_claim` needs `mode = "jwt"`, because static tokens carry no claims. Use it in
-production.
+production. Approver tokens don't need the claim.
 
 ```sh
 docker run -d --name stateway-acme -p 8081:8080 \
@@ -152,6 +154,13 @@ alone can't detect. A shipped copy that lags the local log is expected and passe
 verifies a shipped copy from storage alone, for an auditor who has neither the config nor the
 local log. Pass `--endpoint-url` and `--region` for S3-compatible storage other than AWS.
 Storage credentials come from the environment, as for the service.
+
+## Decisions returned with MCP results
+
+Every `/mcp` tool result carries the decision that governed it under `_meta.stateway_decision`:
+`decision_id`, `outcome`, `final_outcome`, `reason_code`, `policy_ids` and `message`. A client
+such as the harness's `CentralService` can report the service's decision without deciding
+again.
 
 ## Request limits
 

@@ -56,6 +56,9 @@ class GuardVerdict:
 class ToolResult:
     content: str
     is_error: bool = False
+    verdict: GuardVerdict | None = None
+    """Set by a tool source that enforces policy itself, such as a central service. The agent
+    then reports this verdict instead of the guard's provisional one."""
 
 
 class Guard(Protocol):

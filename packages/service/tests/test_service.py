@@ -1037,7 +1037,13 @@ async def test_a_token_bound_intent_cannot_be_switched_per_call(tmp_path: Path) 
     verifier = JwtVerifier(
         keys, audience="doris-test", issuer="https://idp.example", intent_claim="stateway_intent"
     )
-    service = replace(await deps(tmp_path, {"a.md": "A"}, MemoryTraceSink()), verifier=verifier)
+    service = replace(
+        await deps(tmp_path, {"a.md": "A"}, MemoryTraceSink()),
+        verifier=verifier,
+        require_bound_intent=True,
+        approvals=ApprovalQueue(tmp_path / "approvals.db"),
+        approvers={"user:lead": "lead@example.com"},
+    )
     answer = bearer(sub="svc:docs", stateway_intent="answer")
     read = {"tool": "read_doc", "inputs": {"path": "a"}}
     async with running(service, answer) as http:
@@ -1045,6 +1051,7 @@ async def test_a_token_bound_intent_cannot_be_switched_per_call(tmp_path: Path) 
         repeated = await http.post("/v1/decisions", json=read | {"intent": "answer"})
         switched = await http.post("/v1/decisions", json=read | {"intent": "edit"})
         unbound = await http.post("/v1/decisions", json=read, headers=bearer(sub="svc:docs"))
+        approver = await http.get("/v1/approvals", headers=bearer(sub="user:lead"))
         async with mcp_session(http) as session:
             plain = await session.call_tool("read_doc", {"path": "a.md"})
         http.headers["stateway-intent"] = "edit"
@@ -1053,7 +1060,8 @@ async def test_a_token_bound_intent_cannot_be_switched_per_call(tmp_path: Path) 
     assert implied.json()["final_outcome"] == "allow"
     assert repeated.json()["final_outcome"] == "allow"
     assert switched.json()["decision"]["reason_code"] == "intent_mismatch"
-    assert unbound.status_code == 401, "a token without the intent claim is not valid"
+    assert unbound.status_code == 401, "an agent token without the intent claim is not valid"
+    assert approver.status_code == 200, "approver tokens don't need an intent claim"
     assert not plain.is_error
     assert header_switch.is_error
     records = list(read_decisions(tmp_path / "decisions.jsonl"))

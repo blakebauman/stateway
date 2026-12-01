@@ -53,7 +53,13 @@ from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
 
 from .identity import IdentityMap, IdentityVerifier
 
-__all__ = ["DecisionApiRequest", "PolicyState", "ServiceDependencies", "build_app"]
+__all__ = [
+    "DECISION_META",
+    "DecisionApiRequest",
+    "PolicyState",
+    "ServiceDependencies",
+    "build_app",
+]
 
 _log = logging.getLogger(__name__)
 _PUBLIC = frozenset({"/health", "/ready"})
@@ -62,6 +68,8 @@ _APPROVER_KEY = "stateway_approver"
 _USER_KEY = "stateway_on_behalf_of"
 _INTENT_KEY = "stateway_intent"
 _APPROVER_PATHS = ("/v1/approvals",)
+DECISION_META = "stateway_decision"
+"""The ``_meta`` key under which ``/mcp`` results carry the decision that governed the call."""
 
 
 class DecisionApiRequest(BaseModel):
@@ -111,6 +119,8 @@ class ServiceDependencies:
     """Largest request body accepted on any route, including ``/mcp``."""
     discovery_interval_seconds: float | None = 300
     """Re-check upstream tools against the approved catalog this often. None disables."""
+    require_bound_intent: bool = False
+    """Reject agent tokens that don't carry the session intent (``auth.intent_claim``)."""
     reload: Callable[[], PolicyState] | None = None
     """Called on ``SIGHUP`` to load a new policy state. None disables reloading."""
 
@@ -136,9 +146,11 @@ class _Identity:
         identities: IdentityMap,
         approvers: Mapping[str, str],
         tenant_id: str,
+        require_bound_intent: bool,
     ) -> None:
         self._app = app
         self._tenant = tenant_id
+        self._require_bound_intent = require_bound_intent
         self._verifier = verifier
         self._identities = identities
         self._approvers = dict(approvers)
@@ -161,6 +173,10 @@ class _Identity:
         wants_approvals = scope["path"].startswith(_APPROVER_PATHS)
         if (wants_approvals and approver is None) or (not wants_approvals and agent is None):
             await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+            return
+        if not wants_approvals and self._require_bound_intent and caller and not caller.intent:
+            # An agent token must bind the intent; otherwise it could choose one per call.
+            await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
         claimed = headers.get("stateway-tenant")
         if claimed is not None and claimed != self._tenant:
@@ -352,6 +368,18 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 content=[types.TextContent(type="text", text=outcome.text)],
                 is_error=outcome.is_error,
             )
+        # The decision travels with the result, so a client such as the harness can report
+        # what the service decided without deciding again.
+        result.meta = {
+            DECISION_META: {
+                "decision_id": enforcement.decision.decision_id,
+                "outcome": enforcement.decision.outcome,
+                "final_outcome": enforcement.final_outcome,
+                "reason_code": enforcement.decision.reason_code,
+                "policy_ids": list(enforcement.decision.policy_ids),
+                "message": enforcement.explain(),
+            }
+        }
         try:
             turn = max(1, int(_header(ctx.request, "stateway-turn", "1")))
         except ValueError:
@@ -606,6 +634,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 identities=deps.identities,
                 approvers=deps.approvers or {},
                 tenant_id=deps.tenant_id,
+                require_bound_intent=deps.require_bound_intent,
             ),
         ],
         lifespan=lifespan,

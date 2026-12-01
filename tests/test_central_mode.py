@@ -1,0 +1,153 @@
+"""The harness agent loop running against the central service, configured exactly like the
+local stack: JWT tokens that bind the intent, a delegated user, and a human approval."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from pathlib import Path
+
+import httpx2
+import pytest
+from pydantic import JsonValue
+from stateway_harness import (
+    Agent,
+    AgentConfig,
+    AssistantMessage,
+    CentralService,
+    RecordedProvider,
+    RecordedResponse,
+    Recording,
+    RunResult,
+    Session,
+    ToolCall,
+)
+from stateway_policy import read_decisions
+from stateway_service import ServiceDependencies, build_app, dependencies, load_config
+from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
+
+from examples.governed_docs.docs_server import SAMPLE_DOCUMENTS, build_docs_server
+from tools.local_service import provision
+from tools.local_token import mint
+
+BASE = "http://127.0.0.1:8080"
+
+
+def _service(tmp_path: Path, documents: dict[str, str]) -> ServiceDependencies:
+    """The local stack's generated config, with container paths moved into ``tmp_path`` and
+    the docs server in process instead of over HTTP."""
+    provision(tmp_path)
+    config = tmp_path / "config"
+    text = (config / "service.toml").read_text(encoding="utf-8")
+    text = text.replace("/etc/stateway/", f"{config}/")
+    text = text.replace("/var/lib/stateway/", f"{tmp_path}/data/")
+    (config / "service.test.toml").write_text(text, encoding="utf-8")
+    service = dependencies(load_config(config / "service.test.toml"), {})
+    return replace(service, upstreams={"docs": build_docs_server(documents)})
+
+
+@asynccontextmanager
+async def _running(service: ServiceDependencies) -> AsyncIterator[httpx2.ASGITransport]:
+    app = build_app(service)
+    async with app.router.lifespan_context(app):
+        yield httpx2.ASGITransport(app=app)
+
+
+def _calls(*items: tuple[str, dict[str, JsonValue]]) -> Recording:
+    responses = [
+        RecordedResponse(
+            message=AssistantMessage(
+                tool_calls=(ToolCall(id=f"c{index}", name=name, arguments=args),)
+            )
+        )
+        for index, (name, args) in enumerate(items)
+    ]
+    responses.append(RecordedResponse(message=AssistantMessage(content="done")))
+    return Recording(model="m", responses=tuple(responses))
+
+
+async def _run(
+    transport: httpx2.ASGITransport, token: str, intent: str, recording: Recording
+) -> tuple[RunResult, MemoryTraceSink]:
+    sink = MemoryTraceSink()
+    session = Session(intent=intent)
+    async with CentralService(BASE, token=token, session=session, transport=transport) as central:
+        agent = Agent(
+            RecordedProvider(recording),
+            AgentConfig(
+                agent_id="docs-assistant",
+                agent_version="1.0.0",
+                model="m",
+                persona="p",
+                policy_bundle_digest="central",
+            ),
+            tools=central.tools,
+            guard=central.guard,
+            telemetry=TraceRecorder([sink]),
+        )
+        return await agent.run("help", session), sink
+
+
+@pytest.mark.asyncio
+async def test_the_service_decides_and_the_harness_reports_it(tmp_path: Path) -> None:
+    documents = dict(SAMPLE_DOCUMENTS)
+    service = await asyncio.to_thread(_service, tmp_path, documents)
+    token = mint(tmp_path, intent="answer_question")
+    recording = _calls(
+        ("read_doc", {"path": "docs/oncall.md"}),
+        ("write_doc", {"path": "docs/oncall.md", "content": "changed"}),
+        ("load_skill", {"skill": "answer-from-docs"}),
+    )
+    async with _running(service) as transport:
+        result, sink = await _run(transport, token, "answer_question", recording)
+    read, write, skill = result.tool_calls
+    assert read.executed and read.verdict.reason_code == "permitted"
+    assert not write.executed and write.verdict.reason_code == "out_of_intent"
+    assert not skill.executed and skill.verdict.reason_code == "unknown_tool"
+    assert documents == SAMPLE_DOCUMENTS, "the denied write never reached the docs server"
+    recorded = list(read_decisions(tmp_path / "data" / "decisions.jsonl"))
+    assert [r.decision.decision_id for r in recorded] == [
+        read.verdict.decision_id,
+        write.verdict.decision_id,
+    ], "the service recorded each call once; the unknown tool never left the harness"
+    traced = [e for e in sink.events if isinstance(e, ToolCallTraced)]
+    assert [(e.executed, e.reason_code) for e in traced] == [
+        (True, "permitted"),
+        (False, "out_of_intent"),
+        (False, "unknown_tool"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_delegated_write_waits_for_a_human_approval(tmp_path: Path) -> None:
+    documents = dict(SAMPLE_DOCUMENTS)
+    service = await asyncio.to_thread(_service, tmp_path, documents)
+    agent = mint(tmp_path, intent="update_docs", user="dana@example.com")
+    approver = {"authorization": f"Bearer {mint(tmp_path, approver=True)}"}
+    recording = _calls(("write_doc", {"path": "docs/oncall.md", "content": "Rotates Tuesdays."}))
+    async with _running(service) as transport:
+
+        async def approve() -> str:
+            async with httpx2.AsyncClient(transport=transport, base_url=BASE) as http:
+                for _ in range(200):
+                    pending = (await http.get("/v1/approvals", headers=approver)).json()
+                    if pending["pending"]:
+                        item = pending["pending"][0]
+                        assert item["on_behalf_of"] == "dana@example.com"
+                        decision = f"/v1/approvals/{item['decision_id']}"
+                        body = {"approved": True, "reason": "Reviewed the change"}
+                        await http.post(decision, headers=approver, json=body)
+                        return str(item["decision_id"])
+                    await asyncio.sleep(0.02)
+            raise AssertionError("no approval request appeared")
+
+        (result, _), approved = await asyncio.gather(
+            _run(transport, agent, "update_docs", recording), approve()
+        )
+    (write,) = result.tool_calls
+    assert write.executed and write.verdict.outcome == "escalate"
+    assert write.verdict.decision_id == approved
+    assert documents["docs/oncall.md"] == "Rotates Tuesdays."
+    (record,) = read_decisions(tmp_path / "data" / "decisions.jsonl")
+    assert record.request.on_behalf_of == "dana@example.com"
+    assert record.approval is not None and record.approval.approver == "Local approver"
