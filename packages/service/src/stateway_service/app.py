@@ -8,9 +8,11 @@ Routes:
 - ``/mcp``: stateless MCP over Streamable HTTP. Each agent sees only its visible tools, and
   every call is decided and recorded before it is forwarded.
 
-The agent is always the verified caller. The session intent comes from the
-``stateway-intent`` header, which the calling harness sets from its bound session; it is
-checked against the agent's declared intents like any other policy input.
+The agent is always the verified caller. With ``[auth] intent_claim``, the session intent
+comes from the verified token, and a request naming another intent is denied as
+``intent_mismatch``. Otherwise it comes from the ``stateway-intent`` header (or the
+``intent`` field of ``/v1/decisions``), which the calling harness sets from its bound
+session. Either way it is checked against the agent's declared intents.
 """
 
 import asyncio
@@ -58,6 +60,7 @@ _PUBLIC = frozenset({"/health", "/ready"})
 _AGENT_KEY = "stateway_agent"
 _APPROVER_KEY = "stateway_approver"
 _USER_KEY = "stateway_on_behalf_of"
+_INTENT_KEY = "stateway_intent"
 _APPROVER_PATHS = ("/v1/approvals",)
 
 
@@ -67,7 +70,8 @@ class DecisionApiRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tool: str = Field(min_length=1, max_length=128)
-    intent: str = Field(min_length=1, max_length=128)
+    intent: str | None = Field(default=None, min_length=1, max_length=128)
+    """Required unless the caller's token binds the intent; then it may only repeat it."""
     inputs: dict[str, str | int] = Field(default_factory=dict)
     run_id: str = Field(default="unknown", max_length=128)
     call_id: str = Field(default="unknown", max_length=128)
@@ -166,6 +170,7 @@ class _Identity:
         state[_AGENT_KEY] = agent
         state[_APPROVER_KEY] = approver
         state[_USER_KEY] = caller.on_behalf_of if caller is not None else None
+        state[_INTENT_KEY] = caller.intent if caller is not None else None
         await self._app(scope, receive, send)
 
 
@@ -175,6 +180,23 @@ def _agent(request: Any) -> str | None:
     state = getattr(request, "state", None)
     agent = getattr(state, _AGENT_KEY, None)
     return agent if isinstance(agent, str) else None
+
+
+def _intent(request: Any, asked: str | None) -> tuple[str | None, tuple[str, str] | None]:
+    """The intent to decide under, and a denial if the request contradicts its token.
+
+    When the caller's token binds an intent, that intent is used and the request may only
+    repeat it. Otherwise the request's own intent is used.
+    """
+    bound = getattr(getattr(request, "state", None), _INTENT_KEY, None)
+    if not isinstance(bound, str):
+        return asked, None
+    if asked is not None and asked != bound:
+        return bound, (
+            "intent_mismatch",
+            "The request names a different intent from the one its token binds",
+        )
+    return bound, None
 
 
 def _user(request: Any) -> str | None:
@@ -300,10 +322,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 kind == "long" and isinstance(value, int) and not isinstance(value, bool)
             ):
                 inputs[name] = value
+        headers = getattr(ctx.request, "headers", None)
+        asked = headers.get("stateway-intent") if headers is not None else None
+        intent, mismatch = _intent(ctx.request, asked or None)
+        rejection = mismatch or rejection
         request = DecisionRequest(
             agent_id=agent,
             tool=params.name,
-            intent=_header(ctx.request, "stateway-intent", "unspecified"),
+            intent=intent or "unspecified",
             inputs=inputs,
             on_behalf_of=_user(ctx.request),
             tenant_id=deps.tenant_id,
@@ -396,14 +422,20 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
                 status_code=422,
             )
+        intent, mismatch = _intent(request, body.intent)
+        if intent is None:
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [["intent"]]}, status_code=422
+            )
         decision_request = DecisionRequest(
             agent_id=agent,
             on_behalf_of=_user(request),
             tenant_id=deps.tenant_id,
-            **body.model_dump(),
+            intent=intent,
+            **body.model_dump(exclude={"intent"}),
         )
         try:
-            enforcement = await deps.enforcer.enforce(decision_request)
+            enforcement = await deps.enforcer.enforce(decision_request, hidden=mismatch)
         except DecisionLogError:
             return JSONResponse({"error": "audit_unavailable"}, status_code=503)
         return JSONResponse(

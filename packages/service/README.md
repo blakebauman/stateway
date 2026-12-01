@@ -49,7 +49,7 @@ MCP callers also send:
 
 | Header | Required | Meaning |
 |---|---|---|
-| `stateway-intent` | yes | The session intent bound by the calling harness. The model cannot set it. It is checked against the agent's declared intents. |
+| `stateway-intent` | unless the token binds it | The session intent bound by the calling harness. The model cannot set it. It is checked against the agent's declared intents. With `intent_claim`, it may only repeat the token's intent. |
 | `stateway-run-id` | no | Run ID recorded in decisions and traces |
 | `stateway-turn` | no | Turn number recorded in traces (default 1) |
 | `stateway-tenant` | no | Tenant ID (default `default`) |
@@ -69,6 +69,21 @@ prefix.
   accepted only if that claim equals this deployment's tenant. A token issued for one tenant
   is then rejected by every other tenant's deployment, even when they share an identity
   provider.
+
+## Binding the intent to the token
+
+Without further configuration, the caller names its session intent on each request, in the
+`stateway-intent` header or the `intent` field of `/v1/decisions`. The service checks it
+against the agent's declared intents, but a compromised agent could still pick its most
+permissive one on each call.
+
+With `[auth] intent_claim = "stateway_intent"`, the intent comes from that claim in the
+verified JWT instead. The identity provider or proxy that issues the token decides the
+intent for the session, and the agent can't change it without a new token. A token without
+the claim is rejected (401). A request that names a different intent is denied as
+`intent_mismatch` and recorded. Repeating the token's intent, or omitting it, is fine.
+`intent_claim` needs `mode = "jwt"`, because static tokens carry no claims. Use it in
+production.
 
 ```sh
 docker run -d --name stateway-acme -p 8081:8080 \
@@ -211,6 +226,7 @@ issuer = "https://idp.example.com"
 header = "authorization"
 subject_claim = "sub"
 tenant_claim = "tenant"                       # optional: bind tokens to tenant_id
+intent_claim = "stateway_intent"              # optional: the token decides the intent
 ```
 
 The container image runs as an unprivileged user, reads its configuration from
