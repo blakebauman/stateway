@@ -29,8 +29,10 @@ print(decision.explain())
 ```
 
 - **Registry:** each agent has intents; an intent lists allowed actions, actions that
-  need approval, and constraints (`allowed_prefixes`, `denied_patterns`, `max_value`) on a
-  tool's declared inputs. Org constraints and revocations apply to every agent and cannot be
+  need approval, and constraints on a tool's declared inputs: `allowed_prefixes`,
+  `denied_patterns` (optionally `case_insensitive`), `max_value` and `min_value`. Declare
+  path arguments with the `path` input type: only normalized relative paths are accepted,
+  so `../` traversal and absolute paths are denied before constraints run. Org constraints and revocations apply to every agent and cannot be
   removed by an agent record.
 - **Delegation:**
   - `Delegation(users=("*@example.com",))` on an org, agent or intent requires a verified user

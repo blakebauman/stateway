@@ -97,19 +97,37 @@ class _Checkpoint:
     next_sequence: int
 
     @classmethod
-    def read(cls, path: Path) -> _Checkpoint:
-        if not path.exists():
-            return cls(0, 0)
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return cls(int(data["offset"]), int(data["next_sequence"]))
+    def read(cls, path: Path, log_path: Path) -> _Checkpoint:
+        """A missing or unreadable checkpoint restarts from the oldest local record.
+        Re-shipping is safe: overlapping segments must be byte-identical."""
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return cls(int(data["offset"]), int(data["next_sequence"]))
+        except FileNotFoundError, ValueError, KeyError, TypeError:
+            return cls(0, _first_local_sequence(log_path))
 
     def write(self, path: Path) -> None:
         temporary = path.with_name(path.name + ".partial")
-        temporary.write_text(
-            json.dumps({"offset": self.offset, "next_sequence": self.next_sequence}),
-            encoding="utf-8",
-        )
+        payload = json.dumps({"offset": self.offset, "next_sequence": self.next_sequence})
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(descriptor, payload.encode())
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
         os.replace(temporary, path)
+
+
+def _first_local_sequence(log_path: Path) -> int:
+    if not log_path.exists():
+        return 0
+    with log_path.open("rb") as stream:
+        first = stream.readline()
+    try:
+        raw = json.loads(first)
+    except ValueError:
+        return 0
+    return int(raw.get("sequence", 0)) if isinstance(raw, dict) else 0
 
 
 class SegmentShipper:
@@ -140,7 +158,7 @@ class SegmentShipper:
         self._max_records = max_records
         self._max_bytes = max_bytes
         self.status = ShipperStatus(destination=name)
-        checkpoint = _Checkpoint.read(self._checkpoint)
+        checkpoint = _Checkpoint.read(self._checkpoint, self._log)
         self.status.shipped_sequence = checkpoint.next_sequence - 1
 
     def _read_batch(self, checkpoint: _Checkpoint) -> tuple[bytes, int, int]:
@@ -193,7 +211,7 @@ class SegmentShipper:
 
     async def ship_once(self) -> int:
         """Ship at most one segment. Return the number of records shipped."""
-        checkpoint = await asyncio.to_thread(_Checkpoint.read, self._checkpoint)
+        checkpoint = await asyncio.to_thread(_Checkpoint.read, self._checkpoint, self._log)
         data, count, end = await asyncio.to_thread(self._read_batch, checkpoint)
         if count == 0:
             return 0

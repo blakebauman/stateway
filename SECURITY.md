@@ -1,0 +1,51 @@
+# Security
+
+## Reporting a vulnerability
+
+Please report vulnerabilities privately through GitHub's "Report a vulnerability" button
+(Security → Advisories) on this repository rather than in a public issue.
+
+## Security model
+
+stateway puts a policy enforcement point in front of every agent tool call:
+
+- **Deny by default.** Unknown agents, intents, tools or policy inputs are denied. So are
+  policy engine errors, approval timeouts, and decisions that cannot be written to the audit
+  log.
+- **Decided before it runs.** Each decision is written to an append-only, hash-chained log
+  and fsynced before the tool runs. A write that fails partway is rolled back; if that is
+  impossible, the log refuses further writes until restart.
+- **Pinned policy.** Policy bundles are content-addressed: a bundle whose content does not
+  hash to its pinned digest cannot be loaded.
+- **Verified callers.** In central mode, the agent always comes from a verified credential:
+  a JWT from an identity-aware proxy, or a hashed static token. RFC 8693 `act` delegation
+  supplies the user an agent acts for. Approvers are a separate identity set and cannot be
+  agents.
+- **Governed tools.** New tools are disabled by default. A changed description or schema
+  hides the tool until its owner approves it again, and the service re-checks its upstream
+  servers at startup and periodically.
+- **Signed skills.** Skill bundles are pinned by digest and can be required to carry an
+  Ed25519 signature from a trusted key.
+- **Content stays out of traces.** Traces exclude prompts, model output and tool content.
+  Identifiers the model or a caller supplies are hashed unless they look like identifiers.
+
+## Known limitations
+
+- **The calling harness chooses the intent.** Through the central service, the calling
+  harness sends the session intent in the `stateway-intent` header on each request. It is
+  checked against the agent's declared intents, but the service does not bind it to a
+  session.
+- **The local log is not a standalone trust anchor.** Someone who can rewrite the local log
+  file can truncate it or forge a compaction anchor without the local chain noticing.
+  Ship the log to object storage, preferably with object locking or retention enabled, and
+  use `cross_verify()` to check the local log against the shipped copy.
+- **Signed skill bundles can be rolled back.** Any bundle signed by a trusted key loads, so
+  pin `expected_digest` when you need a specific version.
+- **Constraints match literal text unless you opt in.** Declare path arguments with the
+  `path` input type, which accepts only normalized relative paths. Use
+  `case_insensitive = true` on `denied_patterns` when the target system ignores case.
+- **The tool catalog file is not signed.** Set `catalog_digest` to pin it.
+
+An independent review of the policy, service, identity, logging and skill-signing code found
+one high and several medium-severity issues, all fixed with regression tests. See the
+commits from December 2026.

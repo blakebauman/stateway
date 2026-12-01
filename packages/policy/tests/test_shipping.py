@@ -127,3 +127,15 @@ def test_keys_and_names_are_validated(tmp_path: Path) -> None:
         asyncio.run(store.put("decisions/../../outside", b"x"))
     with pytest.raises(ValueError):
         SegmentShipper(tmp_path / "d.jsonl", store, name="bad/name")
+
+
+@pytest.mark.asyncio
+async def test_corrupt_checkpoint_falls_back_to_a_safe_rescan(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 3)
+    await SegmentShipper(log.path, store, name="primary").flush()
+    log.path.with_name("decisions.jsonl.ship-primary.json").write_text("")
+    append(log, 2)
+    await SegmentShipper(log.path, store, name="primary").flush()
+    assert await verify_segments(store) == 5

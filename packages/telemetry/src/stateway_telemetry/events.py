@@ -5,6 +5,8 @@ text, model output, tool arguments or tool results, so content cannot reach a tr
 accident: the models forbid unknown fields.
 """
 
+import hashlib
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 
@@ -19,12 +21,24 @@ __all__ = [
     "SkillLoaded",
     "ToolCallTraced",
     "TraceEvent",
+    "safe_identifier",
     "trace_event_adapter",
 ]
 
 TRACE_SCHEMA: Final = "stateway.trace.v1"
 
 type Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+_SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
+
+
+def safe_identifier(value: str) -> str:
+    """Keep identifier-like values; replace anything else with a short digest, so text a
+    model or caller controls cannot be carried into traces."""
+    if _SAFE_IDENTIFIER.fullmatch(value):
+        return value
+    return "sha256:" + hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
 def _now() -> datetime:

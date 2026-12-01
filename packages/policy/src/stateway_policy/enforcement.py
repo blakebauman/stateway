@@ -5,8 +5,11 @@ so both apply the same order: visibility, decision, approval, then a durable aud
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
+
+from pydantic import JsonValue
 
 from .approvals import ApprovalOutcome, ApprovalRequest, Approver, DenyAllApprover, request_approval
 from .decision_log import DecisionLog, DecisionRecord
@@ -56,7 +59,11 @@ class Enforcer:
         self._shadow = shadow
 
     async def enforce(
-        self, request: DecisionRequest, *, hidden: tuple[str, str] | None = None
+        self,
+        request: DecisionRequest,
+        *,
+        hidden: tuple[str, str] | None = None,
+        arguments: Mapping[str, JsonValue] | None = None,
     ) -> Enforcement:
         """``hidden`` is a capability-plane denial (code, reason) from the tool gateway."""
         decision_id = f"dec_{uuid.uuid4().hex}"
@@ -88,6 +95,7 @@ class Enforcer:
                     reasons=decision.reasons,
                     inputs=request.inputs,
                     on_behalf_of=request.on_behalf_of,
+                    arguments=dict(arguments) if arguments is not None else None,
                 ),
                 timeout_seconds=self._timeout,
             )

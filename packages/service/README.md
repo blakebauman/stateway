@@ -7,7 +7,7 @@ or as the container image built from the repository's `Dockerfile`.
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health` | none | Liveness |
-| `GET /ready` | none | Readiness: policy bundle loaded, audit log directory writable, upstream MCP servers connected. Returns 503 with the failing check names. |
+| `GET /ready` | none | Readiness: policy bundle loaded, audit log directory writable, upstream MCP servers connected, plus one boolean per shipping destination. Returns 503 when a check fails. Reports booleans only. |
 | `POST /v1/decisions` | agent | Decide and record a call for an enforcement point that runs its own tools. Body: `tool`, `intent`, `inputs`, optional `run_id`, `call_id`, `tenant_id`. |
 | `/mcp` | agent | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
 | `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
@@ -110,6 +110,8 @@ tenant_id = "acme"                            # the one tenant this deployment s
 policy_bundle = "policy-bundle.json"          # relative to this file
 policy_bundle_digest = "sha256:..."           # the service refuses any other bundle
 catalog = "tool-catalog.json"
+catalog_digest = "sha256:..."                 # optional: refuse an edited catalog
+discovery_interval_seconds = 300              # re-check upstream tools against the catalog
 decision_log = "/var/lib/stateway/decisions.jsonl"
 trace_log = "/var/lib/stateway/trace.jsonl"      # optional
 allowed_hosts = ["stateway.internal:*"]          # MCP DNS-rebinding protection

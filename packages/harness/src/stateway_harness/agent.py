@@ -17,6 +17,7 @@ from stateway_telemetry import (
     SkillLoaded,
     ToolCallTraced,
     TraceRecorder,
+    safe_identifier,
 )
 
 from .guard import Guard, GuardVerdict, ToolCallContext, ToolResult
@@ -181,7 +182,10 @@ class Agent:
         result = RunResult(
             run_id=session.run_id, end_reason="max_turns", final_text="", turns=0, usage=Usage()
         )
-        common = {"run_id": session.run_id, "tenant_id": session.tenant_id}
+        common = {
+            "run_id": safe_identifier(session.run_id),
+            "tenant_id": safe_identifier(session.tenant_id),
+        }
         self._telemetry.emit(
             RunStarted(
                 **common,
@@ -301,7 +305,7 @@ class Agent:
                 active_skill = (entry.name, entry.version)
                 self._telemetry.emit(
                     SkillLoaded(
-                        run_id=session.run_id,
+                        run_id=safe_identifier(session.run_id),
                         tenant_id=session.tenant_id,
                         turn=turn,
                         skill=entry.name,
@@ -311,11 +315,11 @@ class Agent:
                 )
         self._telemetry.emit(
             ToolCallTraced(
-                run_id=session.run_id,
+                run_id=safe_identifier(session.run_id),
                 tenant_id=session.tenant_id,
                 turn=turn,
-                call_id=call.id,
-                tool=call.name[:128],
+                call_id=safe_identifier(call.id),
+                tool=safe_identifier(call.name),
                 decision_id=verdict.decision_id,
                 outcome=verdict.outcome,
                 reason_code=verdict.reason_code,

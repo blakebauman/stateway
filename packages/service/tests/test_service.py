@@ -538,7 +538,8 @@ async def test_service_ships_on_shutdown_and_replica_is_opt_in(tmp_path: Path) -
         for _ in range(3):
             assert (await http.post("/v1/decisions", json=body)).status_code == 200
         ready = (await http.get("/ready")).json()
-        assert [item["destination"] for item in ready["shipping"]] == ["primary", "replica"]
+        assert ready["shipping"] == {"primary": True, "replica": True}
+        assert "tenant" not in ready
     for name in ("primary", "replica"):
         assert (
             await verify_segments(
@@ -636,7 +637,7 @@ async def test_each_deployment_serves_exactly_one_tenant(tmp_path: Path) -> None
     (tmp_path / "globex").mkdir()
     body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
     async with running(await deployment("acme"), {}) as acme:
-        assert (await acme.get("/ready")).json()["tenant"] == "acme"
+        assert "tenant" not in (await acme.get("/ready")).json()  # not disclosed publicly
         own = await acme.post("/v1/decisions", json=body, headers=bearer("acme"))
         foreign = await acme.post("/v1/decisions", json=body, headers=bearer("globex"))
         header = await acme.post(
@@ -768,3 +769,12 @@ mode = "static"
     )
     with pytest.raises(ConfigurationError, match="catalog_digest"):
         dependencies(load_config(tmp_path / "service.toml"), env)
+
+
+@pytest.mark.asyncio
+async def test_oversized_bodies_are_rejected(tmp_path: Path) -> None:
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(await deps(tmp_path, {}, MemoryTraceSink()), headers) as http:
+        huge = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a" * 70_000}}
+        response = await http.post("/v1/decisions", json=huge)
+    assert response.status_code == 413

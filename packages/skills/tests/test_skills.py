@@ -140,3 +140,25 @@ def test_bundle_is_pinned_and_progressive(tmp_path: Path) -> None:
         bundle.body("answer")
     with pytest.raises(SkillError, match="changed"):
         SkillBundle.load(tmp_path / "bundle", expected_digest=digest)
+
+
+def test_bundle_manifest_rejects_paths_outside_the_skill() -> None:
+    from stateway_skills import BundleSkill
+
+    with pytest.raises(ValueError, match="relative and normalized"):
+        BundleSkill.model_validate(
+            {
+                "name": "answer",
+                "description": "d",
+                "version": "1",
+                "digest": "sha256:x",
+                "tier": "domain",
+                "files": {"../../etc/passwd": "sha256:x"},
+                "promotion": {
+                    "tier": "domain",
+                    "approved_by": ["a"],
+                    "evidence": None,
+                    "promoted_at": "2026-12-01T00:00:00Z",
+                },
+            }
+        )

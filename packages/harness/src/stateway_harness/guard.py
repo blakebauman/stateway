@@ -109,7 +109,9 @@ class PolicyGuard:
         try:
             hidden = self._visibility(request.agent_id, request.tool) if self._visibility else None
             hidden = hidden or context.rejection
-            enforcement = await self._enforcer.enforce(request, hidden=hidden)
+            enforcement = await self._enforcer.enforce(
+                request, hidden=hidden, arguments=context.call.arguments
+            )
         except DecisionLogError:
             return _refused("audit_unavailable", "the decision could not be recorded")
         except Exception as error:

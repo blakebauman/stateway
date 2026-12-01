@@ -4,7 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 __all__ = [
     "ApprovalOutcome",
@@ -26,6 +26,9 @@ class ApprovalRequest(BaseModel):
     reasons: tuple[str, ...]
     inputs: dict[str, str | int] = Field(default_factory=dict)
     on_behalf_of: str | None = None
+    arguments: dict[str, JsonValue] | None = None
+    """The full call arguments, so an approver sees what will run. Kept in the approval
+    store only, never in decision records or traces."""
 
 
 class ApprovalOutcome(BaseModel):

@@ -172,8 +172,11 @@ def dependencies(
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
             DecisionLog(config.decision_log),
-            approver=QueueApprover(queue) if queue is not None else None,
-            approval_timeout_seconds=config.approval_timeout_seconds,
+            approver=QueueApprover(queue, timeout_seconds=config.approval_timeout_seconds)
+            if queue is not None
+            else None,
+            # The queue approver enforces the deadline itself; this outer bound is a backstop.
+            approval_timeout_seconds=config.approval_timeout_seconds + 10,
         ),
         catalog=_load_catalog(config),
         discovery_interval_seconds=config.discovery_interval_seconds,

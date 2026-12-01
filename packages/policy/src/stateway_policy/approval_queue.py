@@ -9,10 +9,12 @@ longer exists.
 
 import asyncio
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -51,6 +53,8 @@ class ApprovalQueue:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        # The queue holds full call arguments for approvers, so only the owner may read it.
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
         with closing(self._connect()) as db, db:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute(_SCHEMA)
@@ -90,6 +94,15 @@ class ApprovalQueue:
             raise ApprovalConflict(f"Approval {decision_id} is unknown")
         return row[0], row[1], row[2], row[3]
 
+    def _pending_count(self, agent_id: str) -> int:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT COUNT(*) FROM approvals WHERE status = 'pending' "
+                "AND json_extract(request, '$.agent_id') = ?",
+                (agent_id,),
+            ).fetchone()
+        return int(row[0])
+
     def _pending(self) -> list[PendingApproval]:
         with closing(self._connect()) as db:
             rows = db.execute(
@@ -126,6 +139,9 @@ class ApprovalQueue:
         """Expire one pending approval, for example when its wait timed out."""
         await asyncio.to_thread(self._resolve, decision_id, "expired", "system", reason)
 
+    async def pending_count(self, agent_id: str) -> int:
+        return await asyncio.to_thread(self._pending_count, agent_id)
+
     async def pending(self) -> list[PendingApproval]:
         return await asyncio.to_thread(self._pending)
 
@@ -148,21 +164,49 @@ class ApprovalQueue:
 class QueueApprover:
     """An :class:`~stateway_policy.Approver` that waits for a human decision in the queue.
 
-    The enforcer's approval timeout bounds the wait. On timeout or cancellation the row is
-    expired, so a late approval cannot apply to a call that was already denied.
+    With ``timeout_seconds``, the approver enforces its own deadline: it expires the row
+    and, if a person approved at that same moment, returns the approval instead, so the
+    stored decision and the outcome always agree. Set the enforcer's timeout longer than
+    this one. On cancellation the row is expired so a late approval cannot apply.
+    ``max_pending_per_agent`` denies new escalations from an agent with too many waiting.
     """
 
-    def __init__(self, queue: ApprovalQueue, *, poll_seconds: float = 0.25) -> None:
+    def __init__(
+        self,
+        queue: ApprovalQueue,
+        *,
+        poll_seconds: float = 0.25,
+        timeout_seconds: float | None = None,
+        max_pending_per_agent: int = 20,
+    ) -> None:
         self._queue = queue
         self._poll = poll_seconds
+        self._timeout = timeout_seconds
+        self._max_pending = max_pending_per_agent
 
     async def request(self, request: ApprovalRequest) -> ApprovalOutcome:
+        if await self._queue.pending_count(request.agent_id) >= self._max_pending:
+            return ApprovalOutcome(
+                approved=False,
+                approver="system",
+                reason="Too many approvals are already pending for this agent",
+                decided_at=datetime.now(UTC),
+            )
         await self._queue.submit(request)
+        deadline = None if self._timeout is None else monotonic() + self._timeout
         try:
             while True:
                 outcome = await self._queue.outcome(request.decision_id)
                 if outcome is not None:
                     return outcome
+                if deadline is not None and monotonic() >= deadline:
+                    try:
+                        await self._queue.expire(request.decision_id, reason="Approval timed out")
+                    except ApprovalConflict:
+                        pass  # decided at the deadline: the stored decision wins
+                    settled = await self._queue.outcome(request.decision_id)
+                    if settled is not None:
+                        return settled
                 await asyncio.sleep(self._poll)
         except BaseException:
             try:

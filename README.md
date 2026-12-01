@@ -83,6 +83,11 @@ uv run python tools/verify_release.py
 `uv run python tools/generate_schemas.py` regenerates the JSON Schemas for the versioned
 formats. The test suite fails when they are out of date.
 
+## Security
+
+See [SECURITY.md](SECURITY.md) for the security model, known limitations and how to report
+a vulnerability.
+
 ## License
 
 MIT, copyright 2026 Blake Bauman. See [LICENSE](LICENSE).
