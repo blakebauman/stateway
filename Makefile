@@ -9,7 +9,7 @@ ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help sync fix format lint format-check typecheck test schemas release check \
-	audit provenance example image image-check local serve serve-stop clean
+	audit provenance example image image-check local serve serve-stop token clean
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -56,12 +56,15 @@ check: lint format-check typecheck test release ## Run every CI check in CI orde
 example: ## Run the offline example into OUT (default build/example)
 	$(RUN) python -m examples.governed_docs $(OUT)
 
-local: ## Provision build/local/ for local central mode (bundle, catalog, config, tokens)
+local: ## Provision build/local/ for local central mode (bundle, catalog, config, signing key)
 	$(RUN) python -m tools.local_service
 
 serve: local ## Run central mode locally in Docker on http://127.0.0.1:8080
 	docker compose -f deploy/local/compose.yaml up --build --detach --wait
-	@echo "Agent and approver tokens: build/local/tokens.json"
+	@echo 'Mint a token: make token ARGS="--intent answer_question" (or --approver)'
+
+token: ## Mint a local token: ARGS="--intent I [--user U]" or ARGS="--approver"
+	@$(RUN) python -m tools.local_token $(ARGS)
 
 serve-stop: ## Stop local central mode, keeping its decision log volume
 	docker compose -f deploy/local/compose.yaml down

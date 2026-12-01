@@ -286,8 +286,13 @@ class Agent:
         executed = False
         if verdict.allowed:
             raw = await self._tools.call(config.agent_id, call.name, call.arguments)
-            tool_result = await self._guard.after_tool_call(context, verdict, raw)
-            executed = True
+            if raw.verdict is not None:
+                # The tool source decided and recorded the call itself (central mode).
+                verdict = raw.verdict
+            executed = verdict.allowed
+            tool_result = (
+                await self._guard.after_tool_call(context, verdict, raw) if executed else raw
+            )
         else:
             tool_result = ToolResult(
                 content=f"Denied: {verdict.message} (decision {verdict.decision_id})",

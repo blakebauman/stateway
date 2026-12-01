@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from jwt import PyJWKClient
+from jwt import PyJWKClient, PyJWKSet
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from stateway_gateway import ToolCatalog
 from stateway_policy import (
@@ -70,6 +70,9 @@ class AuthConfig(BaseModel):
 
     mode: Literal["jwt", "static"]
     jwks_url: str | None = None
+    jwks_file: Path | None = None
+    """A JWK set read once at startup, instead of ``jwks_url``: for fixed keys, such as the
+    local development stack. Rotating a key then needs a restart."""
     audience: str | None = None
     issuer: str | None = None
     header: str = "authorization"
@@ -86,6 +89,8 @@ class AuthConfig(BaseModel):
     def _intent_needs_jwt(self) -> AuthConfig:
         if self.intent_claim is not None and self.mode != "jwt":
             raise ValueError('intent_claim needs mode = "jwt": static tokens carry no claims')
+        if self.jwks_url is not None and self.jwks_file is not None:
+            raise ValueError("Set jwks_url or jwks_file, not both")
         return self
 
 
@@ -157,6 +162,9 @@ def load_config(path: Path) -> ServiceConfig:
     for key in ("policy_bundle", "catalog", "decision_log", "trace_log", "approvals_db"):
         if key in data and not Path(data[key]).is_absolute():
             data[key] = str(base / data[key])
+    auth = data.get("auth")
+    if isinstance(auth, dict) and "jwks_file" in auth and not Path(auth["jwks_file"]).is_absolute():
+        auth["jwks_file"] = str(base / auth["jwks_file"])
     return ServiceConfig.model_validate(data)
 
 
@@ -182,12 +190,17 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
             'In production, use mode = "jwt" with tokens from an identity-aware proxy.'
         )
         return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
-    if not (auth.jwks_url and auth.audience and auth.issuer):
-        raise ConfigurationError("JWT auth needs jwks_url, audience and issuer")
-    # Keys are looked up through the JWK set cache, which expires, so a key the identity
-    # provider removes stops verifying within ``lifespan`` seconds.
+    if not ((auth.jwks_url or auth.jwks_file) and auth.audience and auth.issuer):
+        raise ConfigurationError("JWT auth needs jwks_url or jwks_file, audience and issuer")
+    keys: PyJWKClient | PyJWKSet
+    if auth.jwks_file is not None:
+        keys = PyJWKSet.from_json(auth.jwks_file.read_text(encoding="utf-8"))
+    else:
+        # Keys are looked up through the JWK set cache, which expires, so a key the identity
+        # provider removes stops verifying within ``lifespan`` seconds.
+        keys = PyJWKClient(auth.jwks_url or "", cache_keys=False, lifespan=300, timeout=5)
     return JwtVerifier(
-        PyJWKClient(auth.jwks_url, cache_keys=False, lifespan=300, timeout=5),
+        keys,
         audience=auth.audience,
         issuer=auth.issuer,
         header=auth.header,
@@ -232,6 +245,7 @@ def dependencies(
         reload=_reloader(config_path, config) if config_path is not None else None,
         discovery_interval_seconds=config.discovery_interval_seconds,
         max_request_bytes=config.max_request_bytes,
+        require_bound_intent=config.auth.intent_claim is not None,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
         verifier=verifier,

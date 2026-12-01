@@ -8,7 +8,6 @@ services:
     build:
       context: ../..
     image: stateway-service:local
-    env_file: ../../build/local/stateway.env
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

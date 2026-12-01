@@ -1577,7 +1577,9 @@ version = "0.0.0"
 source = { editable = "packages/harness" }
 dependencies = [
     { name = "httpx" },
+    { name = "httpx2" },
     { name = "jsonschema" },
+    { name = "mcp" },
     { name = "pydantic" },
     { name = "stateway-gateway" },
     { name = "stateway-policy" },
@@ -1588,7 +1590,9 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = "==0.29.0" },
+    { name = "httpx2", specifier = "==2.17.0" },
     { name = "jsonschema", specifier = "==4.26.0" },
+    { name = "mcp", specifier = "==2.3.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "stateway-gateway", editable = "packages/gateway" },
     { name = "stateway-policy", editable = "packages/policy" },

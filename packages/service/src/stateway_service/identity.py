@@ -91,8 +91,8 @@ class JwtVerifier:
         required_claims: Mapping[str, str] | None = None,
         intent_claim: str | None = None,
     ) -> None:
-        """With ``intent_claim``, every token must carry the session intent in that claim,
-        and the agent cannot choose another one per call."""
+        """With ``intent_claim``, a token's session intent is read from that claim. The service
+        requires it on agent tokens; approver tokens don't need one."""
         if not set(algorithms) <= {"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}:
             raise ValueError("Only asymmetric JWT algorithms are allowed")
         self._keys = keys
@@ -143,7 +143,7 @@ class JwtVerifier:
                 algorithms=self._algorithms,
                 audience=self._audience,
                 issuer=self._issuer,
-                options={"require": ["exp", "iss", "aud", self._claim, *self._bound_claims]},
+                options={"require": ["exp", "iss", "aud", self._claim, *self._required]},
             )
         except jwt.PyJWTError, ValueError:
             return None
@@ -153,8 +153,8 @@ class JwtVerifier:
         if not isinstance(subject, str) or not subject:
             return None
         intent: str | None = None
-        if self._intent_claim is not None:
-            intent = claims.get(self._intent_claim)
+        if self._intent_claim is not None and self._intent_claim in claims:
+            intent = claims[self._intent_claim]
             if not isinstance(intent, str) or not 1 <= len(intent) <= 128:
                 return None
         actor = claims.get("act")
@@ -166,13 +166,6 @@ class JwtVerifier:
         if not isinstance(agent, str) or not agent or len(subject) > 256:
             return None
         return Caller(agent, on_behalf_of=subject, intent=intent)
-
-    @property
-    def _bound_claims(self) -> list[str]:
-        names = list(self._required)
-        if self._intent_claim is not None:
-            names.append(self._intent_claim)
-        return names
 
 
 class IdentityMap:

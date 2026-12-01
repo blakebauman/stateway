@@ -19,6 +19,10 @@ reload; `enforce` reads `self.pdp` once per call so one decision never mixes two
 `invalid_policy_input`) and replaces identifiers that aren't identifier-like with a digest, so
 no caller or model text reaches the log. Keep every recorded field going through it.
 
+In central mode the harness's `CentralService` guard defers to the service, which decides and
+records once; the service returns its decision in the MCP result's `_meta.stateway_decision`, and
+`Agent` uses it through `ToolResult.verdict`. Never decide twice for one call.
+
 Callers deny on any failure. `PolicyGuard.before_tool_call` turns `DecisionLogError` into
 `audit_unavailable` and any other exception into `guard_error`; the service returns an error
 result or `503 audit_unavailable`. Policy inputs reach the request only through the declared

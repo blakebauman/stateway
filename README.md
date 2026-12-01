@@ -85,16 +85,26 @@ advisories.
 
 `make serve` provisions `build/local/` from the governed docs example and starts the service in
 Docker on `http://127.0.0.1:8080`, in front of the example docs MCP server. The decision log,
-approvals and shipped segments live on a Docker volume and survive restarts. Two static
-bearer tokens, one for the agent and one for an approver, are in `build/local/tokens.json`.
-`make serve-stop` stops the stack and keeps the volume.
+approvals and shipped segments live on a Docker volume and survive restarts. `make serve-stop`
+stops the stack and keeps the volume.
+
+The stack uses `jwt` mode with a local signing key (`build/local/signing-key.pem`, which stays
+on your machine). Agent tokens bind the session intent, and can act for a user:
 
 ```sh
 make serve
+make token ARGS="--intent answer_question"                          # agent token
+make token ARGS="--intent update_docs --user dana@example.com"      # agent acting for a user
+make token ARGS="--approver"                                        # approver token
+curl -H "Authorization: Bearer $(make -s token ARGS=--approver)" http://127.0.0.1:8080/v1/approvals
 docker compose -f deploy/local/compose.yaml exec stateway \
   stateway verify-log --config /etc/stateway/service.toml
 docker compose -f deploy/local/compose.yaml kill -s HUP stateway   # reload policy and [revoked]
 ```
+
+To run a Python agent against it, give the harness a `CentralService` (see
+[packages/harness/README.md](packages/harness/README.md)). A write under `update_docs` waits
+for an approver to approve it through `/v1/approvals`.
 
 ## Security
 

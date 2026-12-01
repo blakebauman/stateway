@@ -28,6 +28,21 @@ The governed agent loop. Each turn it:
 - **Prompt composition:** uses PEP 750 template strings. Skill names and descriptions are
   untrusted text from other teams, so each interpolation is flattened to one bounded line.
 
+- **Central mode:** `CentralService` runs the loop against a stateway service instead of an
+  in-process decision point. The service decides and records every tool call, asks for
+  approval when needed, and returns its decision with each result, so traces and
+  `RunResult` show what it decided. The token identifies the agent (and any delegated user),
+  and the session's intent and run ID are sent as headers. Only the service's tools can be
+  called; skills aren't loaded in central mode.
+
+  ```python
+  async with CentralService("http://127.0.0.1:8080", token=token, session=session) as central:
+      agent = Agent(provider, config, tools=central.tools, guard=central.guard, telemetry=telemetry)
+      result = await agent.run(prompt, session)
+  ```
+
+  The read timeout (330 seconds by default) must outlast the service's approval timeout.
+
 See [examples/governed_docs/run.py](../../examples/governed_docs/run.py) for full wiring.
 
 Format: [docs/formats.md](docs/formats.md).

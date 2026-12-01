@@ -1,9 +1,10 @@
 """Provision a local central-mode deployment of the governed docs example.
 
-Writes ``build/local/``: the compiled policy bundle, the tool catalog and ``service.toml``
-under ``config/`` (mounted read-only at ``/etc/stateway``), an environment file with the
-hashes of two static bearer tokens, and the tokens themselves in ``tokens.json`` (mode 0600).
-Existing tokens are kept, so reprovisioning doesn't log anyone out.
+Writes ``build/local/``: the compiled policy bundle, the tool catalog, ``service.toml`` and the
+public JWK set under ``config/`` (mounted read-only at ``/etc/stateway``), and an ES256 signing
+key in ``signing-key.pem`` (mode 0600) that stays on the host. The service runs in ``jwt`` mode
+with the intent bound to the token; mint tokens with ``tools/local_token.py`` (``make token``).
+An existing signing key is kept, so reprovisioning doesn't invalidate tokens.
 
 Usage: uv run python -m tools.local_service   (or `make serve`, which also starts the stack)
 """
@@ -12,11 +13,13 @@ import asyncio
 import hashlib
 import json
 import os
-import secrets
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from stateway_gateway import McpClientConnection, ToolCatalog
 from stateway_policy import ToolPolicySpec, compile_bundle, load_registry, save_bundle
 
@@ -28,6 +31,10 @@ OUT = ROOT / "build" / "local"
 AGENT = "docs-assistant"
 AGENT_SUBJECT = "local:agent"
 APPROVER_SUBJECT = "local:approver"
+ISSUER = "stateway-local"
+AUDIENCE = "stateway-local"
+KEY_ID = "local-1"
+INTENT_CLAIM = "stateway_intent"
 
 
 def _digest(path: Path) -> str:
@@ -45,16 +52,29 @@ async def _catalog(tools: Sequence[ToolPolicySpec], path: Path) -> None:
     catalog.save(path)
 
 
-def _tokens(path: Path) -> dict[str, str]:
+def signing_key(out: Path) -> ec.EllipticCurvePrivateKey:
+    """The local issuer's private key, created on first use with mode 0600."""
+    path = out / "signing-key.pem"
     if path.exists():
-        tokens: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))
-        if set(tokens) == {AGENT_SUBJECT, APPROVER_SUBJECT}:
-            return tokens
-    tokens = {subject: secrets.token_urlsafe(32) for subject in (AGENT_SUBJECT, APPROVER_SUBJECT)}
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(tokens, stream, indent=2)
-    return tokens
+        key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey):
+            raise ValueError(f"{path} is not an EC private key")
+        return key
+    key = ec.generate_private_key(ec.SECP256R1())
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(pem)
+    return key
+
+
+def _jwks(key: ec.EllipticCurvePrivateKey) -> str:
+    public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
+    return json.dumps({"keys": [public | {"kid": KEY_ID, "alg": "ES256", "use": "sig"}]}, indent=2)
 
 
 def _service_toml(bundle_digest: str, catalog_digest: str) -> str:
@@ -91,12 +111,16 @@ agents = []
 tools = []
 
 [auth]
-mode = "static"
+mode = "jwt"
+jwks_file = "/etc/stateway/jwks.json"
+issuer = "{ISSUER}"
+audience = "{AUDIENCE}"
+intent_claim = "{INTENT_CLAIM}"
 """
 
 
 def provision(out: Path) -> None:
-    """Write the bundle, catalog, config, env file and tokens under ``out``."""
+    """Write the bundle, catalog, config, JWK set and signing key under ``out``."""
     config = out / "config"
     config.mkdir(parents=True, exist_ok=True)
     registry = load_registry(EXAMPLE / "registry.toml")
@@ -104,20 +128,15 @@ def provision(out: Path) -> None:
     asyncio.run(_catalog(registry.tools, catalog))
     compiled = compile_bundle(registry)
     save_bundle(compiled, bundle)
+    (config / "jwks.json").write_text(_jwks(signing_key(out)), encoding="utf-8")
     # The bundle is pinned by its content digest; the catalog by its file's SHA-256.
     toml = _service_toml(compiled.digest, _digest(catalog))
     (config / "service.toml").write_text(toml, encoding="utf-8")
-    tokens = _tokens(out / "tokens.json")
-    hashes = ",".join(
-        f"{hashlib.sha256(token.encode()).hexdigest()}={subject}"
-        for subject, token in tokens.items()
-    )
-    (out / "stateway.env").write_text(f"STATEWAY_SERVICE_TOKEN_HASHES={hashes}\n", encoding="utf-8")
 
 
 def main() -> int:
     provision(OUT)
-    print("Provisioned build/local/; tokens are in build/local/tokens.json")
+    print("Provisioned build/local/. Mint tokens with `make token ARGS=...`.")
     return 0
 
 
