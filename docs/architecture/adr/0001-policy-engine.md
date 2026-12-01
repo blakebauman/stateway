@@ -50,4 +50,37 @@ Shadow mode evaluates a candidate bundle next to the enforced one and records th
 - Phase 3 starts with a spike to confirm the binding's API for evaluation, schema validation
   and diagnostics. If schema validation isn't exposed, compile-time checks move into
   `stateway-policy`.
-- Open item: identify the binding's maintainer and source repository before production use.
+- Resolved 2026-11-30: the binding's maintainer and source are confirmed (below), and CI verifies
+  the provenance of every locked wheel.
+
+## Binding provenance
+
+Checked on 2026-11-30 for `cedarpy` 4.12.2:
+
+- **Source:** [k9securityio/cedar-py](https://github.com/k9securityio/cedar-py), owned by the
+  k9 Security organization, Apache-2.0, maintained since 2023. Most commits and every recent
+  release come from one maintainer. The Cedar project's own list,
+  [cedar-awesome](https://github.com/cedar-policy/cedar-awesome), names it as the Python
+  binding. The Cedar organization publishes a Go implementation and a Java binding, but nothing
+for Python.
+- **What it wraps:** the wheel's CycloneDX SBOM lists the official `cedar-policy`,
+  `cedar-policy-core` and `cedar-policy-formatter` crates, version 4.12.0.
+- **Build provenance:** every wheel pinned in `uv.lock` has a Sigstore build attestation from
+  that repository's `CI.yml`, built from tag `v4.12.2`. The project publishes to PyPI through
+  trusted publishing. PyPI shows no attestations for these files because the upload tool
+  doesn't send them; they are held on GitHub. `make provenance` checks them in CI, including
+  after each Dependabot update.
+- **Gaps:** PyPI metadata names no maintainer, licence or repository. The binding trails Cedar
+  releases (4.12.0 against upstream 4.15.0 on this date). It depends on one main maintainer.
+
+**When to revisit:** if releases stop tracking Cedar, in particular a security fix, or the
+maintainer becomes inactive. The fallbacks, in order of preference:
+
+1. Cedar's official WebAssembly build (`@cedar-policy/cedar-wasm`), run through a WASM runtime.
+   It's the same engine with no Rust toolchain, but needs Python glue code.
+2. A stateway-owned binding over the `cedar-policy` crate, built with maturin.
+3. A pure-Python evaluator for the subset of Cedar that `compile_bundle` generates, checked
+   against the Rust engine and Cedar's integration tests. This weakens the claim that policies
+   run on Cedar itself.
+
+Each one is a new `PolicyEngine` implementation, so the rest of stateway doesn't change.
