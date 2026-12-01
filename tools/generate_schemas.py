@@ -11,7 +11,7 @@ from pydantic import BaseModel
 from stateway_gateway import CatalogFile
 from stateway_harness import Recording
 from stateway_policy import DecisionAnchor, DecisionRecord, PolicyBundle, RegistrySnapshot
-from stateway_skills import BundleManifest
+from stateway_skills import BundleManifest, BundleSignature
 from stateway_telemetry import trace_event_adapter
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +41,9 @@ def schemas() -> dict[Path, dict[str, object]]:
         ),
         ROOT / "packages/skills/docs/bundle-manifest.schema.json": _model(
             BundleManifest, "stateway.skills.bundle.v1"
+        ),
+        ROOT / "packages/skills/docs/bundle-signature.schema.json": _model(
+            BundleSignature, "stateway.skills.signature.v1"
         ),
         ROOT / "packages/gateway/docs/catalog.schema.json": _model(
             CatalogFile, "stateway.gateway.catalog.v1"

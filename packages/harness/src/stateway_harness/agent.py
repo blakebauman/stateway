@@ -188,6 +188,9 @@ class Agent:
                 intent=session.intent,
                 policy_bundle_digest=config.policy_bundle_digest,
                 skill_bundle_digest=self._skills.digest if self._skills is not None else None,
+                skill_bundle_key_id=self._skills.signature.key_id
+                if self._skills is not None and self._skills.signature is not None
+                else None,
             )
         )
         active_skill: tuple[str, str] | None = None

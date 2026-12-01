@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "algorithm": {
+      "const": "ed25519",
+      "default": "ed25519",
+      "title": "Algorithm",
+      "type": "string"
+    },
+    "digest": {
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "key_id": {
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+      "title": "Key Id",
+      "type": "string"
+    },
+    "schema": {
+      "const": "stateway.skills.signature.v1",
+      "default": "stateway.skills.signature.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "signature": {
+      "title": "Signature",
+      "type": "string"
+    },
+    "signed_at": {
+      "format": "date-time",
+      "title": "Signed At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "digest",
+    "key_id",
+    "signature",
+    "signed_at"
+  ],
+  "title": "BundleSignature",
+  "type": "object"
+}

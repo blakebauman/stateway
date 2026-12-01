@@ -1240,12 +1240,14 @@ name = "stateway-skills"
 version = "0.0.0"
 source = { editable = "packages/skills" }
 dependencies = [
+    { name = "cryptography" },
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "pydantic", specifier = "==2.13.5" },
     { name = "pyyaml", specifier = "==6.0.4" },
 ]

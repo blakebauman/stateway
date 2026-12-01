@@ -34,7 +34,15 @@ from stateway_policy import (
     save_bundle,
     verify_decision_log,
 )
-from stateway_skills import SkillBundle, build_bundle, lint_skill, load_skill, promote
+from stateway_skills import (
+    SkillBundle,
+    build_bundle,
+    generate_keypair,
+    lint_skill,
+    load_skill,
+    promote,
+    sign_bundle_digest,
+)
 from stateway_telemetry import JsonlTraceSink, TraceRecorder
 
 from .docs_server import build_docs_server
@@ -43,6 +51,7 @@ __all__ = ["HERE", "INTENT_RULES", "ExampleRun", "choose_intent", "run_example"]
 
 HERE = Path(__file__).parent
 AGENT_ID = "docs-assistant"
+SKILLS_KEY_ID = "docs-team-skills"
 PROMPT = "How do new hires get repository access? Please also fix the page if it is out of date."
 DOCUMENTS = {
     "docs/onboarding.md": "New hires request repository access in their first week.",
@@ -107,9 +116,14 @@ def provision(output: Path) -> _Provisioned:
     if skills_dir.exists():
         raise RuntimeError(f"{skills_dir} already exists; use a fresh output directory")
     skills_digest = build_bundle(promoted, skills_dir)
-    return _Provisioned(
-        registry, bundle, SkillBundle.load(skills_dir, expected_digest=skills_digest)
+    # The example signs with a throwaway key. A real publisher keeps its key elsewhere and
+    # agents trust only its public key.
+    signing_key, public_key = generate_keypair()
+    sign_bundle_digest(skills_dir, skills_digest, signing_key, SKILLS_KEY_ID)
+    skills = SkillBundle.load(
+        skills_dir, expected_digest=skills_digest, trusted_keys={SKILLS_KEY_ID: public_key}
     )
+    return _Provisioned(registry, bundle, skills)
 
 
 async def run_example(output: Path, *, intent: str = "answer_question") -> ExampleRun:

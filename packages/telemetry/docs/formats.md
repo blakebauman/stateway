@@ -8,7 +8,7 @@ Every event has `schema`, `type`, `ts` (UTC), `run_id` and `tenant_id`. Event ty
 | `type` | Adds |
 |---|---|
 | `intent_selected` | agent ID, outcome (`bind`, `escalate`, `refuse`), the intent when one was chosen, its probability, and the decider version. The request text is not recorded. |
-| `run_started` | agent ID and version, model, session intent, policy bundle digest, skill bundle digest |
+| `run_started` | agent ID and version, model, session intent, policy bundle digest, skill bundle digest, and the ID of the key that signed the skill bundle, when it was signed |
 | `model_call` | turn, model, input and output tokens, duration, finish reason |
 | `skill_loaded` | turn, skill name, version and digest |
 | `tool_call` | turn, call ID, tool, decision ID, outcome, reason code, policy IDs, executed, is_error, duration, and the active skill name and version |

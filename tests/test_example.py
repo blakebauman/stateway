@@ -11,7 +11,7 @@ from stateway_policy import (
     read_decisions,
     replay,
 )
-from stateway_telemetry import ToolCallTraced, read_jsonl
+from stateway_telemetry import RunStarted, ToolCallTraced, read_jsonl
 
 from examples.governed_docs.run import DOCUMENTS, HERE, PROMPT, choose_intent, run_example
 
@@ -84,3 +84,11 @@ async def test_mixed_request_escalates_intent_selection_without_recording_it(
     assert clear.session is not None and clear.session.intent == "answer_question"
     trace = (tmp_path / "trace.jsonl").read_text()
     assert '"outcome":"escalate"' in trace and PROMPT not in trace and "new hires" not in trace
+
+
+@pytest.mark.asyncio
+async def test_skills_are_signed_and_the_trace_names_the_signing_key(tmp_path: Path) -> None:
+    run = await run_example(tmp_path / "out")
+    started = next(e for e in read_jsonl(run.output / "trace.jsonl") if isinstance(e, RunStarted))
+    assert started.skill_bundle_key_id == "docs-team-skills"
+    assert (run.output / "skills-bundle" / "bundle-signature.json").is_file()

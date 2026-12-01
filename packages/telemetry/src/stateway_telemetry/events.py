@@ -48,6 +48,7 @@ class RunStarted(_Event):
     intent: Identifier
     policy_bundle_digest: Identifier
     skill_bundle_digest: Identifier | None = None
+    skill_bundle_key_id: Identifier | None = None
 
 
 class IntentSelected(_Event):

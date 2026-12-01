@@ -242,6 +242,17 @@
           ],
           "default": null
         },
+        "skill_bundle_key_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "tenant_id": {
           "$ref": "#/$defs/Identifier",
           "default": "default"

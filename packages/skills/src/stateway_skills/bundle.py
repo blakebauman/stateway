@@ -2,16 +2,26 @@
 
 import json
 import shutil
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field
 
 from .promotion import PromotionRecord, Tier
+from .signing import BundleSignature, verify_bundle_signature
 from .skill import Skill, SkillError, file_digest, split_frontmatter
 
-__all__ = ["BundleManifest", "BundleSkill", "SkillBundle", "SkillSummary", "build_bundle"]
+__all__ = [
+    "BundleManifest",
+    "BundleSkill",
+    "SkillBundle",
+    "SkillSummary",
+    "build_bundle",
+    "read_manifest_digest",
+]
 
 MANIFEST = "bundle-manifest.json"
 
@@ -84,28 +94,52 @@ def build_bundle(entries: list[tuple[Skill, PromotionRecord]], out: Path) -> str
     return manifest.digest()
 
 
+def read_manifest_digest(root: Path) -> str:
+    """The digest of a built bundle's manifest, as it is on disk."""
+    return BundleManifest.model_validate_json(
+        (root / MANIFEST).read_text(encoding="utf-8")
+    ).digest()
+
+
 class SkillBundle:
     """A verified bundle. Bodies are read only when a skill is invoked."""
 
-    def __init__(self, root: Path, manifest: BundleManifest, digest: str) -> None:
+    def __init__(
+        self,
+        root: Path,
+        manifest: BundleManifest,
+        digest: str,
+        signature: BundleSignature | None = None,
+    ) -> None:
         self.root = root
         self.manifest = manifest
         self.digest = digest
+        self.signature = signature
         self._skills = {skill.name: skill for skill in manifest.skills}
 
     @classmethod
-    def load(cls, root: Path, *, expected_digest: str) -> SkillBundle:
-        """Refuse the bundle unless its manifest and every file match the pinned digest."""
+    def load(
+        cls,
+        root: Path,
+        *,
+        expected_digest: str | None = None,
+        trusted_keys: Mapping[str, Ed25519PublicKey] | None = None,
+    ) -> SkillBundle:
+        """Refuse the bundle unless every file matches its manifest and the bundle is
+        trusted: by a pinned digest, a signature from a trusted key, or both."""
+        if expected_digest is None and not trusted_keys:
+            raise SkillError("Pin a bundle digest or trust at least one signing key")
         manifest = BundleManifest.model_validate_json((root / MANIFEST).read_text(encoding="utf-8"))
         digest = manifest.digest()
-        if digest != expected_digest:
+        if expected_digest is not None and digest != expected_digest:
             raise SkillError("Skill bundle digest does not match the pinned digest")
+        signature = verify_bundle_signature(root, digest, trusted_keys) if trusted_keys else None
         for skill in manifest.skills:
             for relative, expected in skill.files.items():
                 path = root / "skills" / skill.name / relative
                 if path.is_symlink() or file_digest(path.read_bytes()) != expected:
                     raise SkillError(f"Skill bundle file changed: {skill.name}/{relative}")
-        return cls(root, manifest, digest)
+        return cls(root, manifest, digest, signature)
 
     def summaries(self, allowed: tuple[str, ...] | None = None) -> list[SkillSummary]:
         return [
