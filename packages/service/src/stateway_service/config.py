@@ -5,6 +5,7 @@ import logging
 import os
 import tomllib
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -15,6 +16,7 @@ from stateway_policy import (
     ApprovalQueue,
     DecisionLog,
     Enforcer,
+    ObjectStore,
     PolicyDecisionPoint,
     QueueApprover,
     Revocations,
@@ -30,11 +32,13 @@ from .storage import store_from_url
 __all__ = [
     "AuthConfig",
     "ConfigurationError",
+    "Destination",
     "RevokedConfig",
     "ServiceConfig",
     "ShippingConfig",
     "dependencies",
     "load_config",
+    "shipping_destinations",
 ]
 
 
@@ -270,9 +274,22 @@ def _load_catalog(config: ServiceConfig) -> ToolCatalog:
     return ToolCatalog.load(config.catalog)
 
 
-def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShipper, ...]:
+@dataclass(frozen=True, slots=True)
+class Destination:
+    """Where one copy of the decision log is shipped."""
+
+    name: str
+    store: ObjectStore
+    prefix: str
+    log_id: str
+
+
+def shipping_destinations(
+    config: ServiceConfig, environ: Mapping[str, str] | None = None
+) -> tuple[Destination, ...]:
     """The primary destination from configuration and, when ``STATEWAY_DECISION_LOG_REPLICA``
-    is set, an independent replica with its own checkpoint. The replica is off by default."""
+    is set, an independent replica. The replica is off by default."""
+    env = os.environ if environ is None else environ
     shipping = config.shipping
     replica = env.get("STATEWAY_DECISION_LOG_REPLICA")
     if shipping is None:
@@ -289,20 +306,31 @@ def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShi
                 env.get("STATEWAY_DECISION_LOG_REPLICA_REGION"),
             )
         )
-    shippers: list[SegmentShipper] = []
+    destinations: list[Destination] = []
     for name, url, endpoint, region in targets:
         try:
             store, prefix = store_from_url(url, endpoint_url=endpoint, region=region)
-            shippers.append(
-                SegmentShipper(
-                    config.decision_log,
-                    store,
-                    name=name,
-                    prefix=f"{prefix}/{config.tenant_id}",
-                    log_id=shipping.log_id,
-                    max_records=shipping.max_records,
-                )
-            )
         except ValueError as error:
             raise ConfigurationError(f"{name} decision-log destination: {error}") from None
-    return tuple(shippers)
+        destinations.append(
+            Destination(name, store, f"{prefix}/{config.tenant_id}", shipping.log_id)
+        )
+    return tuple(destinations)
+
+
+def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShipper, ...]:
+    max_records = config.shipping.max_records if config.shipping else 1000
+    try:
+        return tuple(
+            SegmentShipper(
+                config.decision_log,
+                d.store,
+                name=d.name,
+                prefix=d.prefix,
+                log_id=d.log_id,
+                max_records=max_records,
+            )
+            for d in shipping_destinations(config, env)
+        )
+    except ValueError as error:
+        raise ConfigurationError(f"decision-log shipping: {error}") from None

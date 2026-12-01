@@ -1,15 +1,38 @@
-"""``stateway serve --config PATH``: run the central service."""
+"""The ``stateway`` command: run the central service and verify its decision log.
+
+- ``stateway serve --config PATH`` runs the service.
+- ``stateway verify-log --config PATH`` checks the local log and every shipped copy.
+- ``stateway verify-segments DESTINATION`` checks a shipped copy from storage alone.
+
+The verify commands exit 0 when everything verifies, 1 when a check fails and 2 when the
+arguments or configuration are unusable. They print a JSON report, take no locks and only
+read, so they can run while the service is writing.
+"""
 
 import argparse
+import asyncio
+import json
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import uvicorn
+from stateway_policy import DecisionLogError, cross_verify, verify_decision_log, verify_segments
 
 from .app import build_app
-from .config import ConfigurationError, dependencies, load_config
+from .config import (
+    ConfigurationError,
+    Destination,
+    dependencies,
+    load_config,
+    shipping_destinations,
+)
+from .storage import store_from_url
 
 __all__ = ["main"]
+
+type Report = dict[str, dict[str, object]]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -19,7 +42,27 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--config", type=Path, required=True)
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
+    local = commands.add_parser(
+        "verify-log", help="Verify the local decision log and each shipped copy"
+    )
+    local.add_argument("--config", type=Path, required=True)
+    shipped = commands.add_parser(
+        "verify-segments", help="Verify a shipped decision log from storage alone"
+    )
+    shipped.add_argument("destination", help="s3://bucket/prefix or file:///path, as shipped to")
+    shipped.add_argument("--tenant", default="default", help="the deployment's tenant_id")
+    shipped.add_argument("--log-id", default="default", help="the [shipping] log_id")
+    shipped.add_argument("--endpoint-url", help="for S3-compatible storage other than AWS")
+    shipped.add_argument("--region")
     args = parser.parse_args(argv)
+    if args.command == "verify-log":
+        return _run(lambda: _verify_log(args.config))
+    if args.command == "verify-segments":
+        return _run(lambda: _verify_segments(args))
+    return _serve(args)
+
+
+def _serve(args: argparse.Namespace) -> int:
     try:
         config = load_config(args.config)
         app = build_app(dependencies(config, config_path=args.config))
@@ -36,6 +79,64 @@ def main(argv: list[str] | None = None) -> int:
         log_level="info",
     )
     return 0
+
+
+def _run(verify: Callable[[], Report]) -> int:
+    try:
+        report = verify()
+    except (ConfigurationError, OSError, ValueError) as error:
+        print(f"stateway: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
+    return 0 if all(check["ok"] for check in report.values()) else 1
+
+
+def _check(report: Report, name: str, count: Callable[[], int]) -> None:
+    try:
+        report[name] = {"ok": True, "records": count()}
+    except (DecisionLogError, OSError, ValueError) as error:
+        report[name] = {"ok": False, "error": str(error)}
+
+
+def _verify_log(path: Path) -> Report:
+    """The local chain, then each destination's chain checked against the local log."""
+    config = load_config(path)
+    destinations = shipping_destinations(config)
+    log = config.decision_log
+    report: Report = {}
+    if log.exists():
+        _check(report, "local", lambda: verify_decision_log(log))
+    else:
+        report["local"] = {"ok": True, "records": 0}
+    for destination in destinations:
+        _check(report, destination.name, partial(_against_local, log, destination))
+    return report
+
+
+def _against_local(log: Path, destination: Destination) -> int:
+    """Verify the shipped chain and that the local log agrees with it."""
+    store, prefix, log_id = destination.store, destination.prefix, destination.log_id
+    if log.exists():
+        return asyncio.run(cross_verify(log, store, prefix=prefix, log_id=log_id))
+    shipped = asyncio.run(verify_segments(store, prefix=prefix, log_id=log_id))
+    if shipped:
+        raise DecisionLogError(f"The local log is missing, but {shipped} records were shipped")
+    return 0
+
+
+def _verify_segments(args: argparse.Namespace) -> Report:
+    store, prefix = store_from_url(
+        args.destination, endpoint_url=args.endpoint_url, region=args.region
+    )
+    report: Report = {}
+    _check(
+        report,
+        "segments",
+        lambda: asyncio.run(
+            verify_segments(store, prefix=f"{prefix}/{args.tenant}", log_id=args.log_id)
+        ),
+    )
+    return report
 
 
 if __name__ == "__main__":

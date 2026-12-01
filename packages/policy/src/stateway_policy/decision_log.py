@@ -24,6 +24,7 @@ __all__ = [
     "DecisionLog",
     "DecisionLogError",
     "DecisionRecord",
+    "acknowledged_lines",
     "read_decisions",
     "verify_decision_lines",
     "verify_decision_log",
@@ -349,7 +350,14 @@ def verify_decision_lines(lines: Iterable[str]) -> int:
     return count
 
 
+def acknowledged_lines(path: Path) -> list[str]:
+    """The log's complete lines. A trailing line without its newline is a write still in
+    progress, or one a crash cut short; it never authorized an action, so it is left out.
+    This lets a live log be checked while the service appends to it."""
+    data = path.read_bytes()
+    return data[: data.rfind(b"\n") + 1].decode("utf-8").splitlines()
+
+
 def verify_decision_log(path: Path) -> int:
     """Check sequence numbers and the hash chain of a local log. Return the record count."""
-    with path.open(encoding="utf-8") as stream:
-        return verify_decision_lines(stream)
+    return verify_decision_lines(acknowledged_lines(path))

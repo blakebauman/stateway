@@ -24,7 +24,8 @@ its SHA-256, which no registered name matches, so the call is denied.
 `hash` is `sha256:` plus the SHA-256 of the record's canonical JSON (sorted keys, no
 whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followed by 64 zeros.
 `verify_decision_log()` checks sequence numbers, the chain and every hash, so edits,
-deletions and reordering are detected. Shadow records share the log and carry
+deletions and reordering are detected. A record counts only once its line, newline included,
+is written; verification ignores a last line without its newline. Shadow records share the log and carry
 `mode: "shadow"`; replay ignores them.
 
 ## `stateway.decision.anchor.v1` (compacted logs)

@@ -87,9 +87,8 @@ The local decision log is fsynced before every action; shipping copies it to obj
 afterwards (`[shipping]`). Segments are exact copies of local records named by sequence
 range, so `stateway_policy.verify_segments()` can verify the chain from storage alone.
 
-- **Fail-open.** An unavailable store never blocks decisions. `/ready` reports each
-  destination's shipped sequence, last success and last error, but they don't change
-  readiness.
+- **Fail-open.** An unavailable store never blocks decisions. `/ready` reports, for each
+  destination, whether its last shipment succeeded, but that doesn't change readiness.
 - **Shutdown.** The final records are shipped when the service stops.
 - **Destinations.** `s3://bucket/prefix` works with any S3-compatible API; set
   `endpoint_url` for services other than AWS. `file:///path` writes to a mounted volume.
@@ -107,6 +106,27 @@ lives in the shipped segments.
 URL, plus `STATEWAY_DECISION_LOG_REPLICA_ENDPOINT` and `STATEWAY_DECISION_LOG_REPLICA_REGION`
 if it needs them. The replica ships independently with its own checkpoint, so one failing
 store never holds back the other.
+
+## Verifying the decision log
+
+Both commands print a JSON report and exit 0 when everything verifies, 1 when a check fails
+and 2 when the arguments or configuration can't be used. They only read and take no lock, so
+they can run while the service is writing. A last line still being written is ignored.
+
+`stateway verify-log --config service.toml` checks the local log's hash chain. For each
+shipping destination (the primary, and the replica when `STATEWAY_DECISION_LOG_REPLICA` is
+set) it also verifies the shipped chain and checks the local log against it. That catches a
+rewritten local file, a forged compaction anchor and a truncated tail, which the local chain
+alone can't detect. A shipped copy that lags the local log is expected and passes.
+
+```json
+{"local": {"ok": true, "records": 1042}, "primary": {"ok": true, "records": 1042}}
+```
+
+`stateway verify-segments s3://audit-bucket/stateway --tenant acme --log-id stateway-1`
+verifies a shipped copy from storage alone, for an auditor who has neither the config nor the
+local log. Pass `--endpoint-url` and `--region` for S3-compatible storage other than AWS.
+Storage credentials come from the environment, as for the service.
 
 ## Request limits
 
