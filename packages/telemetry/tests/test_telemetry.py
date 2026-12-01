@@ -1,0 +1,126 @@
+"""Trace events, fail-open recording and OpenTelemetry GenAI spans."""
+
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+from doris_telemetry import (
+    JsonlTraceSink,
+    MemoryTraceSink,
+    ModelCallTraced,
+    RunStarted,
+    ToolCallTraced,
+    TraceEvent,
+    TraceRecorder,
+    attributes,
+    read_jsonl,
+)
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.semconv._incubating.attributes import gen_ai_attributes as semconv
+from pydantic import ValidationError
+
+FIXTURES = Path(__file__).parent / "fixtures"
+SCHEMA = json.loads((Path(__file__).parents[1] / "docs/trace.schema.json").read_text())
+
+
+def tool_event(**changes: object) -> ToolCallTraced:
+    values: dict[str, object] = {
+        "run_id": "r",
+        "turn": 1,
+        "call_id": "c",
+        "tool": "read_doc",
+        "decision_id": "d",
+        "outcome": "deny",
+        "reason_code": "out_of_intent",
+        "executed": False,
+        "is_error": True,
+        "duration_ms": 3,
+        "skill": "answer",
+        "skill_version": "1.0.0",
+    }
+    return ToolCallTraced.model_validate(values | changes)
+
+
+@pytest.mark.parametrize("field", ["prompt", "arguments", "result", "content"])
+def test_events_have_no_place_for_content(field: str) -> None:
+    with pytest.raises(ValidationError):
+        tool_event(**{field: "secret text"})
+
+
+def test_failing_sink_never_blocks_and_is_counted() -> None:
+    class Broken:
+        def write(self, event: TraceEvent) -> None:
+            raise OSError("disk full")
+
+    memory = MemoryTraceSink()
+    recorder = TraceRecorder([Broken(), memory])
+    recorder.emit(tool_event())
+    assert recorder.dropped == 1 and len(memory.events) == 1
+
+
+def test_spans_follow_genai_conventions() -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    recorder = TraceRecorder(tracer=provider.get_tracer("test"))
+    recorder.emit(
+        RunStarted(
+            run_id="r",
+            agent_id="docs",
+            agent_version="1",
+            model="m",
+            intent="answer",
+            policy_bundle_digest="sha256:x",
+        )
+    )
+    recorder.emit(
+        ModelCallTraced(
+            run_id="r",
+            turn=1,
+            model="m",
+            input_tokens=5,
+            output_tokens=2,
+            duration_ms=10,
+            finish_reason="stop",
+        )
+    )
+    recorder.emit(tool_event())
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(spans) == {"invoke_agent docs", "chat m", "execute_tool read_doc"}
+    tool = spans["execute_tool read_doc"].attributes or {}
+    assert tool["gen_ai.operation.name"] == "execute_tool"
+    assert tool["gen_ai.agent.id"] == "docs"
+    assert tool["doris.skill.name"] == "answer" and tool["doris.skill.version"] == "1.0.0"
+    assert tool["doris.decision.reason_code"] == "out_of_intent"
+    chat = spans["chat m"].attributes or {}
+    assert chat["gen_ai.usage.input_tokens"] == 5
+    start, end = spans["chat m"].start_time, spans["chat m"].end_time
+    assert start is not None and end is not None and end - start == 10_000_000
+
+
+def test_attribute_names_match_the_published_conventions() -> None:
+    for name in dir(attributes):
+        if name.startswith("GEN_AI_"):
+            assert getattr(attributes, name) == getattr(semconv, name)
+
+
+def test_golden_trace_matches_schema_and_has_no_content() -> None:
+    text = (FIXTURES / "trace.jsonl").read_text()
+    for line in text.splitlines():
+        jsonschema.validate(json.loads(line), SCHEMA)
+    events = read_jsonl(FIXTURES / "trace.jsonl")
+    denied = [e for e in events if isinstance(e, ToolCallTraced) and e.outcome == "deny"]
+    assert [(e.tool, e.reason_code) for e in denied] == [("write_doc", "out_of_intent")]
+    assert all(e.skill_version == "1.0.0" for e in events if isinstance(e, ToolCallTraced))
+    for content in ("onboarding.md", "New hires", "repository access"):
+        assert content not in text
+
+
+def test_jsonl_sink_round_trip(tmp_path: Path) -> None:
+    sink = JsonlTraceSink(tmp_path / "nested" / "trace.jsonl")
+    event = tool_event()
+    sink.write(event)
+    assert read_jsonl(tmp_path / "nested" / "trace.jsonl") == [event]

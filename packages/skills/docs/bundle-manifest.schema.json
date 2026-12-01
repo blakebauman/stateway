@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "BundleSkill": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Files",
+          "type": "object"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "promotion": {
+          "$ref": "#/$defs/PromotionRecord"
+        },
+        "tier": {
+          "$ref": "#/$defs/Tier"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "version",
+        "digest",
+        "tier",
+        "files",
+        "promotion"
+      ],
+      "title": "BundleSkill",
+      "type": "object"
+    },
+    "EvalEvidence": {
+      "additionalProperties": false,
+      "description": "Eval results for one exact skill version. Produced by ``doris-evals``.",
+      "properties": {
+        "ablation_win_rate": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ablation Win Rate"
+        },
+        "cases": {
+          "minimum": 0,
+          "title": "Cases",
+          "type": "integer"
+        },
+        "pass_rate": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Pass Rate",
+          "type": "number"
+        },
+        "skill": {
+          "title": "Skill",
+          "type": "string"
+        },
+        "skill_digest": {
+          "title": "Skill Digest",
+          "type": "string"
+        },
+        "suite": {
+          "title": "Suite",
+          "type": "string"
+        }
+      },
+      "required": [
+        "skill",
+        "skill_digest",
+        "suite",
+        "cases",
+        "pass_rate"
+      ],
+      "title": "EvalEvidence",
+      "type": "object"
+    },
+    "PromotionRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "approved_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Approved By",
+          "type": "array"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvalEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "promoted_at": {
+          "format": "date-time",
+          "title": "Promoted At",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/Tier"
+        }
+      },
+      "required": [
+        "tier",
+        "approved_by",
+        "evidence",
+        "promoted_at"
+      ],
+      "title": "PromotionRecord",
+      "type": "object"
+    },
+    "Tier": {
+      "enum": [
+        "domain",
+        "core",
+        "always_on"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "doris.skills.bundle.v1",
+      "default": "doris.skills.bundle.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "skills": {
+      "items": {
+        "$ref": "#/$defs/BundleSkill"
+      },
+      "title": "Skills",
+      "type": "array"
+    }
+  },
+  "required": [
+    "skills"
+  ],
+  "title": "BundleManifest",
+  "type": "object"
+}

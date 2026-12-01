@@ -1,0 +1,333 @@
+"""The governed agent loop."""
+
+import json
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+from doris_skills import SkillBundle
+from doris_telemetry import (
+    ModelCallTraced,
+    RunEnded,
+    RunStarted,
+    SkillLoaded,
+    ToolCallTraced,
+    TraceRecorder,
+)
+from jsonschema import Draft202012Validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from .guard import Guard, GuardVerdict, ToolCallContext, ToolResult
+from .messages import (
+    ChatRequest,
+    Message,
+    SystemMessage,
+    ToolCall,
+    ToolDefinition,
+    ToolMessage,
+    Usage,
+    UserMessage,
+)
+from .prompting import system_prompt
+from .providers import ModelProvider, ProviderError, complete
+from .tools import SKILL_TOOL_NAME, PolicyInputType, ToolSource
+
+__all__ = ["Agent", "AgentConfig", "CompositeToolSource", "RunResult", "Session", "ToolCallRecord"]
+
+
+class AgentConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    agent_id: str
+    agent_version: str
+    model: str
+    persona: str
+    skills: tuple[str, ...] = ()
+    max_turns: int = Field(default=8, ge=1, le=64)
+    policy_bundle_digest: str
+
+
+class Session(BaseModel):
+    """One run bound to exactly one declared intent."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    intent: str
+    run_id: str = Field(default_factory=lambda: f"run_{uuid.uuid4().hex}")
+    tenant_id: str = "default"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRecord:
+    turn: int
+    call_id: str
+    tool: str
+    verdict: GuardVerdict
+    executed: bool
+    is_error: bool
+
+
+@dataclass(slots=True)
+class RunResult:
+    run_id: str
+    end_reason: Literal["completed", "max_turns", "error"]
+    final_text: str
+    turns: int
+    usage: Usage
+    messages: list[Message] = field(default_factory=list)
+    tool_calls: list[ToolCallRecord] = field(default_factory=list)
+    error: str | None = None
+
+
+class CompositeToolSource:
+    """Route calls to the source that offers the tool to this agent."""
+
+    def __init__(self, sources: Sequence[ToolSource]) -> None:
+        self._sources = tuple(sources)
+
+    def definitions(self, agent_id: str) -> list[ToolDefinition]:
+        seen: dict[str, ToolDefinition] = {}
+        for source in self._sources:
+            for definition in source.definitions(agent_id):
+                if definition.name in seen:
+                    raise ValueError(f"Two tool sources offer {definition.name!r}")
+                seen[definition.name] = definition
+        return list(seen.values())
+
+    def _route(self, agent_id: str, tool: str) -> ToolSource | None:
+        for source in self._sources:
+            if any(d.name == tool for d in source.definitions(agent_id)):
+                return source
+        return None
+
+    def policy_inputs(self, tool: str) -> Mapping[str, PolicyInputType]:
+        for source in self._sources:
+            if inputs := source.policy_inputs(tool):
+                return inputs
+        return {}
+
+    def denial(self, agent_id: str, tool: str) -> tuple[str, str] | None:
+        if self._route(agent_id, tool) is not None:
+            return None
+        for source in self._sources:
+            if (reason := source.denial(agent_id, tool)) is not None and reason[
+                0
+            ] != "unknown_tool":
+                return reason
+        return "unknown_tool", f"Tool {tool!r} is not available to agent {agent_id!r}"
+
+    async def call(
+        self, agent_id: str, tool: str, arguments: Mapping[str, JsonValue]
+    ) -> ToolResult:
+        source = self._route(agent_id, tool)
+        if source is None:
+            return ToolResult(content=f"Tool {tool!r} is not available", is_error=True)
+        return await source.call(agent_id, tool, arguments)
+
+
+def _argument_errors(definition: ToolDefinition, arguments: Mapping[str, JsonValue]) -> list[str]:
+    validator = Draft202012Validator(definition.parameters)
+    return [
+        f"{'/'.join(map(str, error.absolute_path)) or '(root)'}: {error.message}"
+        for error in sorted(validator.iter_errors(dict(arguments)), key=lambda e: str(e.path))
+    ][:10]
+
+
+def _policy_inputs(
+    declared: Mapping[str, PolicyInputType], arguments: Mapping[str, JsonValue]
+) -> dict[str, str | int]:
+    """Copy only the declared policy inputs. Values of the wrong type are left out so the
+    decision point denies the call as an invalid input."""
+    inputs: dict[str, str | int] = {}
+    for name, kind in declared.items():
+        value = arguments.get(name)
+        if kind == "string" and isinstance(value, str):
+            inputs[name] = value
+        elif kind == "long" and isinstance(value, int) and not isinstance(value, bool):
+            inputs[name] = value
+    return inputs
+
+
+class Agent:
+    def __init__(
+        self,
+        provider: ModelProvider,
+        config: AgentConfig,
+        *,
+        tools: ToolSource,
+        guard: Guard,
+        telemetry: TraceRecorder,
+        skills: SkillBundle | None = None,
+    ) -> None:
+        self._provider = provider
+        self._config = config
+        self._tools = tools
+        self._guard = guard
+        self._telemetry = telemetry
+        self._skills = skills
+
+    async def run(self, prompt: str, session: Session) -> RunResult:
+        config = self._config
+        summaries = self._skills.summaries(config.skills) if self._skills is not None else []
+        messages: list[Message] = [
+            SystemMessage(content=system_prompt(config.persona, session.intent, summaries)),
+            UserMessage(content=prompt),
+        ]
+        result = RunResult(
+            run_id=session.run_id, end_reason="max_turns", final_text="", turns=0, usage=Usage()
+        )
+        common = {"run_id": session.run_id, "tenant_id": session.tenant_id}
+        self._telemetry.emit(
+            RunStarted(
+                **common,
+                agent_id=config.agent_id,
+                agent_version=config.agent_version,
+                model=config.model,
+                intent=session.intent,
+                policy_bundle_digest=config.policy_bundle_digest,
+                skill_bundle_digest=self._skills.digest if self._skills is not None else None,
+            )
+        )
+        active_skill: tuple[str, str] | None = None
+        for turn in range(1, config.max_turns + 1):
+            result.turns = turn
+            definitions = self._tools.definitions(config.agent_id)
+            started = time.monotonic()
+            try:
+                response = await complete(
+                    self._provider,
+                    ChatRequest(
+                        model=config.model, messages=tuple(messages), tools=tuple(definitions)
+                    ),
+                )
+            except ProviderError as error:
+                result.end_reason, result.error = "error", str(error)
+                break
+            result.usage = result.usage + response.usage
+            self._telemetry.emit(
+                ModelCallTraced(
+                    **common,
+                    turn=turn,
+                    model=config.model,
+                    input_tokens=response.usage.input_tokens,
+                    output_tokens=response.usage.output_tokens,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    finish_reason=response.finish_reason[:128] or "unknown",
+                )
+            )
+            messages.append(response.message)
+            if not response.message.tool_calls:
+                result.end_reason = "completed"
+                result.final_text = response.message.content
+                break
+            by_name = {definition.name: definition for definition in definitions}
+            for call in response.message.tool_calls:
+                active_skill = await self._tool_call(
+                    call, by_name, session, turn, active_skill, messages, result
+                )
+        self._telemetry.emit(
+            RunEnded(
+                **common,
+                reason=result.end_reason,
+                turns=result.turns,
+                input_tokens=result.usage.input_tokens,
+                output_tokens=result.usage.output_tokens,
+            )
+        )
+        result.messages = messages
+        return result
+
+    async def _tool_call(
+        self,
+        call: ToolCall,
+        definitions: Mapping[str, ToolDefinition],
+        session: Session,
+        turn: int,
+        active_skill: tuple[str, str] | None,
+        messages: list[Message],
+        result: RunResult,
+    ) -> tuple[str, str] | None:
+        config = self._config
+        started = time.monotonic()
+        definition = definitions.get(call.name)
+        errors = _argument_errors(definition, call.arguments) if definition is not None else []
+        context = ToolCallContext(
+            run_id=session.run_id,
+            turn=turn,
+            agent_id=config.agent_id,
+            intent=session.intent,
+            tenant_id=session.tenant_id,
+            call=call,
+            policy_inputs=_policy_inputs(self._tools.policy_inputs(call.name), call.arguments),
+        )
+        if errors:
+            verdict = GuardVerdict(
+                allowed=False,
+                decision_id="not_evaluated",
+                outcome="deny",
+                reason_code="invalid_arguments",
+                message="Invalid arguments: " + json.dumps(errors),
+            )
+        else:
+            verdict = await self._guard.before_tool_call(context)
+        executed = False
+        if verdict.allowed:
+            raw = await self._tools.call(config.agent_id, call.name, call.arguments)
+            tool_result = await self._guard.after_tool_call(context, verdict, raw)
+            executed = True
+        else:
+            tool_result = ToolResult(
+                content=f"Denied: {verdict.message} (decision {verdict.decision_id})",
+                is_error=True,
+            )
+        messages.append(
+            ToolMessage(
+                tool_call_id=call.id, content=tool_result.content, is_error=tool_result.is_error
+            )
+        )
+        if executed and call.name == SKILL_TOOL_NAME and not tool_result.is_error:
+            name = call.arguments.get("skill")
+            entry = self._skills.entry(name) if self._skills and isinstance(name, str) else None
+            if entry is not None:
+                active_skill = (entry.name, entry.version)
+                self._telemetry.emit(
+                    SkillLoaded(
+                        run_id=session.run_id,
+                        tenant_id=session.tenant_id,
+                        turn=turn,
+                        skill=entry.name,
+                        skill_version=entry.version,
+                        skill_digest=entry.digest,
+                    )
+                )
+        self._telemetry.emit(
+            ToolCallTraced(
+                run_id=session.run_id,
+                tenant_id=session.tenant_id,
+                turn=turn,
+                call_id=call.id,
+                tool=call.name[:128],
+                decision_id=verdict.decision_id,
+                outcome=verdict.outcome,
+                reason_code=verdict.reason_code,
+                policy_ids=verdict.policy_ids,
+                executed=executed,
+                is_error=tool_result.is_error,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                skill=active_skill[0] if active_skill else None,
+                skill_version=active_skill[1] if active_skill else None,
+            )
+        )
+        result.tool_calls.append(
+            ToolCallRecord(
+                turn=turn,
+                call_id=call.id,
+                tool=call.name,
+                verdict=verdict,
+                executed=executed,
+                is_error=tool_result.is_error,
+            )
+        )
+        return active_skill

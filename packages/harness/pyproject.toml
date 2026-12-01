@@ -1,0 +1,31 @@
+[project]
+name = "doris-harness"
+version = "0.0.0"
+description = "Governed agent loop with provider protocol, progressive skills and guard hooks"
+authors = [{ name = "Blake Bauman" }]
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "doris-gateway==0.0.0",
+    "doris-policy==0.0.0",
+    "doris-skills==0.0.0",
+    "doris-telemetry==0.0.0",
+    "httpx==0.29.0",
+    "jsonschema==4.26.0",
+    "pydantic==2.13.5",
+]
+
+[tool.uv.sources]
+doris-gateway = { workspace = true }
+doris-policy = { workspace = true }
+doris-skills = { workspace = true }
+doris-telemetry = { workspace = true }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/doris_harness"]

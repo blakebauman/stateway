@@ -1,14 +1,53 @@
 # doris
 
-doris is a governed agent harness. It runs LLM agents whose tool calls pass through
-policy enforcement before and after execution, with every decision recorded.
+doris is a governed agent harness. Agents run in a loop where every tool call passes a policy
+enforcement point. That point asks a deterministic decision point (Cedar) whether the call
+fits the session's declared intent, and records the decision in a hash-chained audit log
+*before* the call runs. Traces carry identifiers, versions and decision reasons, never
+prompts or tool content.
 
-**Status:** project skeleton. The packages are not implemented yet; see
-[ROADMAP.md](ROADMAP.md).
-
-## Development
+## Try it offline
 
 Requires Python 3.14 and uv >= 0.11.29.
+
+```sh
+uv sync --locked
+uv run python -m examples.governed_docs /tmp/doris-example
+```
+
+The example runs one agent with two skills against one MCP server, using a recorded model:
+
+```text
+  load_skill  allow allow (permitted): 'load_skill' is permitted for intent 'answer_question' [policies: agent:docs-assistant/skills]
+  read_doc    allow allow (permitted): 'read_doc' is permitted for intent 'answer_question' [policies: agent:docs-assistant/intent:answer_question/allow:read_doc]
+  write_doc   deny  deny (out_of_intent): 'write_doc' is outside intent 'answer_question', which allows list_docs, read_doc
+```
+
+The output directory contains:
+
+| File | What it shows |
+|---|---|
+| `decisions.jsonl` | the verified audit log |
+| `trace.jsonl` | content-free trace; the denied call carries `reason_code: out_of_intent` |
+| `policy-bundle.json` | the compiled Cedar policies |
+| `tool-catalog.json` | `delete_doc` exists on the server but stays disabled, so it is never offered |
+| `skills-bundle/` | the digest-pinned skills |
+
+## Packages
+
+| Package | Role |
+|---|---|
+| [doris-harness](packages/harness/README.md) | Agent loop, model provider protocol (OpenAI-compatible and recorded), progressive skill loading, guard hooks |
+| [doris-policy](packages/policy/README.md) | Policy registry, Cedar decision point, audit log, approvals, shadow mode and replay |
+| [doris-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
+| [doris-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
+| [doris-evals](packages/evals/README.md) | Golden cases, trajectory grading, with/without-skill ablation |
+| [doris-telemetry](packages/telemetry/README.md) | OpenTelemetry GenAI spans and the content-free `doris.trace.v1` format |
+
+The architecture, its decisions and the source audit are in
+[docs/architecture](docs/architecture/02-reference-architecture.md).
+
+## Development
 
 ```sh
 uv sync --locked
@@ -18,6 +57,9 @@ uv run mypy
 uv run pytest
 uv run python tools/verify_release.py
 ```
+
+`uv run python tools/generate_schemas.py` regenerates the JSON Schemas for the versioned
+formats. The test suite fails when they are out of date.
 
 ## License
 

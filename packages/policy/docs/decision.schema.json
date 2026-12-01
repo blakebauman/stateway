@@ -1,0 +1,221 @@
+{
+  "$defs": {
+    "ApprovalOutcome": {
+      "additionalProperties": false,
+      "properties": {
+        "approved": {
+          "title": "Approved",
+          "type": "boolean"
+        },
+        "approver": {
+          "title": "Approver",
+          "type": "string"
+        },
+        "decided_at": {
+          "format": "date-time",
+          "title": "Decided At",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "approved",
+        "approver",
+        "reason",
+        "decided_at"
+      ],
+      "title": "ApprovalOutcome",
+      "type": "object"
+    },
+    "Decision": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle_digest": {
+          "title": "Bundle Digest",
+          "type": "string"
+        },
+        "bundle_version": {
+          "title": "Bundle Version",
+          "type": "string"
+        },
+        "decision_id": {
+          "title": "Decision Id",
+          "type": "string"
+        },
+        "mode": {
+          "default": "enforce",
+          "enum": [
+            "enforce",
+            "shadow"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome"
+        },
+        "policy_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Policy Ids",
+          "type": "array"
+        },
+        "reason_code": {
+          "title": "Reason Code",
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision_id",
+        "outcome",
+        "reason_code",
+        "reasons",
+        "policy_ids",
+        "bundle_version",
+        "bundle_digest"
+      ],
+      "title": "Decision",
+      "type": "object"
+    },
+    "DecisionRequest": {
+      "additionalProperties": false,
+      "description": "What the PEP asks. ``inputs`` holds only the tool's declared policy inputs.",
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "call_id": {
+          "default": "unknown",
+          "title": "Call Id",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/InputValue"
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "run_id": {
+          "default": "unknown",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "tenant_id": {
+          "default": "default",
+          "title": "Tenant Id",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "tool",
+        "intent"
+      ],
+      "title": "DecisionRequest",
+      "type": "object"
+    },
+    "InputValue": {
+      "anyOf": [
+        {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        }
+      ]
+    },
+    "Outcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "escalate"
+      ],
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ApprovalOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "decision": {
+      "$ref": "#/$defs/Decision"
+    },
+    "final_outcome": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "title": "Final Outcome",
+      "type": "string"
+    },
+    "hash": {
+      "title": "Hash",
+      "type": "string"
+    },
+    "prev_hash": {
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "request": {
+      "$ref": "#/$defs/DecisionRequest"
+    },
+    "schema": {
+      "const": "doris.decision.v1",
+      "default": "doris.decision.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "sequence": {
+      "minimum": 0,
+      "title": "Sequence",
+      "type": "integer"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sequence",
+    "ts",
+    "request",
+    "decision",
+    "final_outcome",
+    "prev_hash",
+    "hash"
+  ],
+  "title": "DecisionRecord",
+  "type": "object"
+}

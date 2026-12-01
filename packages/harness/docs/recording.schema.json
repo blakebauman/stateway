@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "AssistantMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "default": "",
+          "title": "Content",
+          "type": "string"
+        },
+        "role": {
+          "const": "assistant",
+          "default": "assistant",
+          "title": "Role",
+          "type": "string"
+        },
+        "tool_calls": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "title": "Tool Calls",
+          "type": "array"
+        }
+      },
+      "title": "AssistantMessage",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "RecordedResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "expect_tools": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expect Tools"
+        },
+        "finish_reason": {
+          "default": "stop",
+          "title": "Finish Reason",
+          "type": "string"
+        },
+        "message": {
+          "$ref": "#/$defs/AssistantMessage"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage",
+          "default": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "title": "RecordedResponse",
+      "type": "object"
+    },
+    "ToolCall": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "ToolCall",
+      "type": "object"
+    },
+    "Usage": {
+      "additionalProperties": false,
+      "properties": {
+        "input_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The ``doris.recording.v1`` offline model recording.",
+  "properties": {
+    "model": {
+      "title": "Model",
+      "type": "string"
+    },
+    "responses": {
+      "items": {
+        "$ref": "#/$defs/RecordedResponse"
+      },
+      "title": "Responses",
+      "type": "array"
+    },
+    "schema": {
+      "const": "doris.recording.v1",
+      "default": "doris.recording.v1",
+      "title": "Schema",
+      "type": "string"
+    }
+  },
+  "required": [
+    "model",
+    "responses"
+  ],
+  "title": "Recording",
+  "type": "object"
+}

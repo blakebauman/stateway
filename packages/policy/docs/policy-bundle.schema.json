@@ -1,0 +1,397 @@
+{
+  "$defs": {
+    "AgentRecord": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "$ref": "#/$defs/Name"
+        },
+        "constraints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Constraint"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "intents": {
+          "items": {
+            "$ref": "#/$defs/Intent"
+          },
+          "minItems": 1,
+          "title": "Intents",
+          "type": "array"
+        },
+        "model": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "owner": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "persona": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Persona",
+          "type": "string"
+        },
+        "risk_tier": {
+          "$ref": "#/$defs/RiskTier"
+        },
+        "skills": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Skills",
+          "type": "array"
+        },
+        "version": {
+          "pattern": "^[0-9A-Za-z.+-]{1,32}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_id",
+        "version",
+        "owner",
+        "persona",
+        "risk_tier",
+        "model",
+        "intents"
+      ],
+      "title": "AgentRecord",
+      "type": "object"
+    },
+    "AllowedPrefixes": {
+      "additionalProperties": false,
+      "description": "Deny unless the string input starts with one of the prefixes.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "const": "allowed_prefixes",
+          "default": "allowed_prefixes",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "prefixes": {
+          "items": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Prefixes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "input",
+        "prefixes"
+      ],
+      "title": "AllowedPrefixes",
+      "type": "object"
+    },
+    "Constraint": {
+      "discriminator": {
+        "mapping": {
+          "allowed_prefixes": "#/$defs/AllowedPrefixes",
+          "denied_patterns": "#/$defs/DeniedPatterns",
+          "max_value": "#/$defs/MaxValue"
+        },
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/AllowedPrefixes"
+        },
+        {
+          "$ref": "#/$defs/DeniedPatterns"
+        },
+        {
+          "$ref": "#/$defs/MaxValue"
+        }
+      ]
+    },
+    "DeniedPatterns": {
+      "additionalProperties": false,
+      "description": "Deny when the string input matches a pattern, where ``*`` matches any characters.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "const": "denied_patterns",
+          "default": "denied_patterns",
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "patterns": {
+          "items": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "input",
+        "patterns"
+      ],
+      "title": "DeniedPatterns",
+      "type": "object"
+    },
+    "Intent": {
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "minItems": 1,
+          "title": "Actions",
+          "type": "array"
+        },
+        "approval_required": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Approval Required",
+          "type": "array"
+        },
+        "constraints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Constraint"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "actions"
+      ],
+      "title": "Intent",
+      "type": "object"
+    },
+    "MaxValue": {
+      "additionalProperties": false,
+      "description": "Deny when the integer input exceeds the maximum.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "const": "max_value",
+          "default": "max_value",
+          "title": "Kind",
+          "type": "string"
+        },
+        "maximum": {
+          "title": "Maximum",
+          "type": "integer"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "name",
+        "input",
+        "maximum"
+      ],
+      "title": "MaxValue",
+      "type": "object"
+    },
+    "Name": {
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*(?:[-.][a-z0-9_]+)*$",
+      "type": "string"
+    },
+    "OrgPolicy": {
+      "additionalProperties": false,
+      "description": "Organization-wide constraints. They apply to every agent and cannot be removed.",
+      "properties": {
+        "constraints": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Constraint"
+          },
+          "title": "Constraints",
+          "type": "array"
+        },
+        "revoked_agents": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Revoked Agents",
+          "type": "array"
+        },
+        "revoked_tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Revoked Tools",
+          "type": "array"
+        }
+      },
+      "title": "OrgPolicy",
+      "type": "object"
+    },
+    "PolicyInputType": {
+      "enum": [
+        "string",
+        "long"
+      ],
+      "type": "string"
+    },
+    "RegistrySnapshot": {
+      "additionalProperties": false,
+      "description": "Everything the compiler needs, validated as one unit.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AgentRecord"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "org": {
+          "$ref": "#/$defs/OrgPolicy",
+          "default": {
+            "constraints": [],
+            "revoked_agents": [],
+            "revoked_tools": []
+          }
+        },
+        "tools": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ToolPolicySpec"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "version": {
+          "pattern": "^[0-9A-Za-z.+-]{1,64}$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "title": "RegistrySnapshot",
+      "type": "object"
+    },
+    "RiskTier": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "ToolPolicySpec": {
+      "additionalProperties": false,
+      "description": "A tool's declared policy inputs: the only argument fields policy can see or record.",
+      "properties": {
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PolicyInputType"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/Name"
+          },
+          "title": "Inputs",
+          "type": "object"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ToolPolicySpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A compiled, validated, content-addressed policy bundle.",
+  "properties": {
+    "approval_policies": {
+      "title": "Approval Policies",
+      "type": "string"
+    },
+    "cedar_schema": {
+      "additionalProperties": true,
+      "title": "Cedar Schema",
+      "type": "object"
+    },
+    "digest": {
+      "title": "Digest",
+      "type": "string"
+    },
+    "policies": {
+      "title": "Policies",
+      "type": "string"
+    },
+    "registry": {
+      "$ref": "#/$defs/RegistrySnapshot"
+    },
+    "schema": {
+      "default": "doris.policy.bundle.v1",
+      "title": "Schema",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "digest",
+    "policies",
+    "approval_policies",
+    "cedar_schema",
+    "registry"
+  ],
+  "title": "PolicyBundle",
+  "type": "object"
+}

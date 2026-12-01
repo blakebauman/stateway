@@ -1,0 +1,99 @@
+"""The ``doris.trace.v1`` event format.
+
+Events carry identifiers, versions, counts and durations only. No field accepts prompt
+text, model output, tool arguments or tool results, so content cannot reach a trace by
+accident: the models forbid unknown fields.
+"""
+
+from datetime import UTC, datetime
+from typing import Annotated, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+__all__ = [
+    "TRACE_SCHEMA",
+    "ModelCallTraced",
+    "RunEnded",
+    "RunStarted",
+    "SkillLoaded",
+    "ToolCallTraced",
+    "TraceEvent",
+    "trace_event_adapter",
+]
+
+TRACE_SCHEMA: Final = "doris.trace.v1"
+
+type Identifier = Annotated[str, Field(min_length=1, max_length=128)]
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class _Event(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_: Literal["doris.trace.v1"] = Field(default=TRACE_SCHEMA, alias="schema")
+    ts: datetime = Field(default_factory=_now)
+    run_id: Identifier
+    tenant_id: Identifier = "default"
+
+
+class RunStarted(_Event):
+    type: Literal["run_started"] = "run_started"
+    agent_id: Identifier
+    agent_version: Identifier
+    model: Identifier
+    intent: Identifier
+    policy_bundle_digest: Identifier
+    skill_bundle_digest: Identifier | None = None
+
+
+class ModelCallTraced(_Event):
+    type: Literal["model_call"] = "model_call"
+    turn: int = Field(ge=1)
+    model: Identifier
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    duration_ms: int = Field(ge=0)
+    finish_reason: Identifier
+
+
+class SkillLoaded(_Event):
+    type: Literal["skill_loaded"] = "skill_loaded"
+    turn: int = Field(ge=1)
+    skill: Identifier
+    skill_version: Identifier
+    skill_digest: Identifier
+
+
+class ToolCallTraced(_Event):
+    type: Literal["tool_call"] = "tool_call"
+    turn: int = Field(ge=1)
+    call_id: Identifier
+    tool: Identifier
+    decision_id: Identifier
+    outcome: Literal["allow", "deny", "escalate"]
+    reason_code: Identifier
+    policy_ids: tuple[Annotated[str, Field(max_length=256)], ...] = ()
+    executed: bool
+    is_error: bool
+    duration_ms: int = Field(ge=0)
+    skill: Identifier | None = None
+    skill_version: Identifier | None = None
+
+
+class RunEnded(_Event):
+    type: Literal["run_ended"] = "run_ended"
+    reason: Literal["completed", "max_turns", "error"]
+    turns: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+
+
+type TraceEvent = Annotated[
+    RunStarted | ModelCallTraced | SkillLoaded | ToolCallTraced | RunEnded,
+    Field(discriminator="type"),
+]
+
+trace_event_adapter: TypeAdapter[TraceEvent] = TypeAdapter(TraceEvent)

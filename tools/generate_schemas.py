@@ -1,0 +1,73 @@
+"""Write the JSON Schema for every versioned doris format, or check them with --check.
+
+Usage: uv run python tools/generate_schemas.py [--check]
+"""
+
+import json
+import sys
+from pathlib import Path
+
+from doris_gateway import CatalogFile
+from doris_harness import Recording
+from doris_policy import DecisionRecord, PolicyBundle, RegistrySnapshot
+from doris_skills import BundleManifest
+from doris_telemetry import trace_event_adapter
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _model(model: type[BaseModel], title: str) -> dict[str, object]:
+    return {"title": title, **model.model_json_schema(by_alias=True)}
+
+
+def schemas() -> dict[Path, dict[str, object]]:
+    return {
+        ROOT / "packages/telemetry/docs/trace.schema.json": {
+            "title": "doris.trace.v1",
+            **trace_event_adapter.json_schema(by_alias=True),
+        },
+        ROOT / "packages/policy/docs/decision.schema.json": _model(
+            DecisionRecord, "doris.decision.v1"
+        ),
+        ROOT / "packages/policy/docs/policy-bundle.schema.json": _model(
+            PolicyBundle, "doris.policy.bundle.v1"
+        ),
+        ROOT / "packages/policy/docs/registry.schema.json": _model(
+            RegistrySnapshot, "doris policy registry snapshot"
+        ),
+        ROOT / "packages/skills/docs/bundle-manifest.schema.json": _model(
+            BundleManifest, "doris.skills.bundle.v1"
+        ),
+        ROOT / "packages/gateway/docs/catalog.schema.json": _model(
+            CatalogFile, "doris.gateway.catalog.v1"
+        ),
+        ROOT / "packages/harness/docs/recording.schema.json": _model(
+            Recording, "doris.recording.v1"
+        ),
+    }
+
+
+def render(schema: dict[str, object]) -> str:
+    return json.dumps(schema, indent=2, sort_keys=True) + "\n"
+
+
+def main(argv: list[str]) -> int:
+    check = "--check" in argv
+    stale: list[str] = []
+    for path, schema in schemas().items():
+        text = render(schema)
+        if check:
+            if not path.exists() or path.read_text(encoding="utf-8") != text:
+                stale.append(str(path.relative_to(ROOT)))
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+    if stale:
+        print("Out-of-date schemas (run tools/generate_schemas.py):", *stale, sep="\n  ")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

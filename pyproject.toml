@@ -5,13 +5,24 @@ description = "A governed agent harness"
 authors = [{ name = "Blake Bauman" }]
 license = "MIT"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "doris-telemetry==0.0.0",
+    "doris-policy==0.0.0",
+    "doris-skills==0.0.0",
+    "doris-gateway==0.0.0",
+    "doris-harness==0.0.0",
+    "doris-evals==0.0.0",
+]
 
 [dependency-groups]
 dev = [
     "hypothesis==6.170.27",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-semantic-conventions==0.66b2",
     "mypy==2.2.0",
     "pydantic==2.13.5",
+    "types-jsonschema==4.26.0.20261006",
+    "types-pyyaml==6.0.12.20261122",
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "ruff==0.16.9",
@@ -24,23 +35,36 @@ required-version = ">=0.11.29"
 [tool.uv.workspace]
 members = ["packages/*"]
 
+[tool.uv.sources]
+doris-telemetry = { workspace = true }
+doris-policy = { workspace = true }
+doris-skills = { workspace = true }
+doris-gateway = { workspace = true }
+doris-harness = { workspace = true }
+doris-evals = { workspace = true }
+
 [tool.ruff]
 target-version = "py314"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "S", "DTZ"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101"]
+"tests/**" = ["S101"]
 
 [tool.mypy]
 plugins = ["pydantic.mypy"]
 python_version = "3.14"
 strict = true
-files = ["tests", "tools"]
+files = ["packages", "tests", "tools", "examples"]
+mypy_path = ["packages/telemetry/src", "packages/policy/src", "packages/skills/src", "packages/gateway/src", "packages/harness/src", "packages/evals/src"]
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["packages/telemetry/tests", "packages/policy/tests", "packages/skills/tests", "packages/gateway/tests", "packages/harness/tests", "packages/evals/tests", "tests"]
 addopts = "--import-mode=importlib -ra"
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"

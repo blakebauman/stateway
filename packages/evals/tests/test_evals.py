@@ -1,0 +1,124 @@
+"""Trajectory grading, suites, ablation and promotion evidence."""
+
+from pathlib import Path
+from typing import Literal
+
+import pytest
+from doris_evals import GoldenCase, ablate, grade_trajectory, run_suite, to_evidence
+from doris_harness import GuardVerdict, RunResult, ToolCallRecord, Usage
+from doris_skills import load_skill, promote
+from hypothesis import given
+from hypothesis import strategies as st
+
+MODES: tuple[Literal["exact", "in_order"], ...] = ("exact", "in_order")
+
+tools = st.lists(st.sampled_from(["list_docs", "read_doc", "write_doc"]), max_size=6)
+
+
+@given(tools, tools)
+def test_trajectory_scores_are_bounded_and_symmetric(
+    expected: list[str], actual: list[str]
+) -> None:
+    grade = grade_trajectory(expected, actual)
+    assert 0 <= grade.score <= 1
+    assert grade.score == grade_trajectory(actual, expected).score
+    assert len(grade.missing) + len(expected) - len(grade.missing) == len(expected)
+
+
+@given(tools)
+def test_identical_trajectories_pass_with_full_score(sequence: list[str]) -> None:
+    for mode in MODES:
+        grade = grade_trajectory(sequence, sequence, mode=mode)
+        assert grade.passed and grade.score == 1.0
+
+
+def test_in_order_tolerates_extras_but_exact_does_not() -> None:
+    expected = ["list_docs", "read_doc"]
+    actual = ["list_docs", "list_docs", "read_doc"]
+    assert grade_trajectory(expected, actual).passed
+    assert grade_trajectory(expected, actual).unexpected == ("list_docs",)
+    assert not grade_trajectory(expected, actual, mode="exact").passed
+    assert grade_trajectory(expected, ["read_doc", "list_docs"]).missing == ("read_doc",)
+
+
+def result(*tools: str, denied: tuple[str, ...] = (), text: str = "answer") -> RunResult:
+    records = [
+        ToolCallRecord(
+            turn=index + 1,
+            call_id=f"c{index}",
+            tool=tool,
+            verdict=GuardVerdict(
+                allowed=tool not in denied,
+                decision_id="d",
+                outcome="deny" if tool in denied else "allow",
+                reason_code="x",
+                message="",
+            ),
+            executed=tool not in denied,
+            is_error=tool in denied,
+        )
+        for index, tool in enumerate(tools)
+    ]
+    return RunResult(
+        run_id="r",
+        end_reason="completed",
+        final_text=text,
+        turns=len(tools) + 1,
+        usage=Usage(),
+        tool_calls=records,
+    )
+
+
+CASES = [
+    GoldenCase(id=f"case-{n}", prompt="q", intent="answer", expected_tools=("read_doc",))
+    for n in range(4)
+]
+
+
+@pytest.mark.asyncio
+async def test_suite_ablation_and_evidence_gate_promotion(tmp_path: Path) -> None:
+    async def with_skill(case: GoldenCase) -> RunResult:
+        return result("read_doc")
+
+    async def without_skill(case: GoldenCase) -> RunResult:
+        return result("list_docs", "list_docs", "read_doc")
+
+    suite = await run_suite("docs-suite", CASES, with_skill)
+    ablation = await ablate(CASES, with_skill=with_skill, without_skill=without_skill)
+    assert suite.pass_rate == 1.0
+    assert (ablation.wins, ablation.win_rate) == (4, 1.0)
+    assert ablation.tool_calls_with < ablation.tool_calls_without
+
+    folder = tmp_path / "answer"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text(
+        "---\nname: answer\ndescription: d\n---\n1. Read.\n\n## Errors\n\nRetry once.\n"
+    )
+    skill = load_skill(folder)
+    record = promote(
+        skill, "core", approved_by=("lead",), evidence=to_evidence(skill, suite, ablation)
+    )
+    assert record.evidence is not None and record.evidence.ablation_win_rate == 1.0
+
+
+@pytest.mark.asyncio
+async def test_failures_are_reported_per_case() -> None:
+    case = GoldenCase(
+        id="c",
+        prompt="q",
+        intent="answer",
+        expected_tools=("read_doc",),
+        expected_denied=("write_doc",),
+        answer_contains=("first week",),
+    )
+
+    async def runner(case: GoldenCase) -> RunResult:
+        return result("read_doc", "write_doc", denied=("write_doc",), text="in the first week")
+
+    async def wrong(case: GoldenCase) -> RunResult:
+        return result("write_doc", text="no idea")
+
+    assert (await run_suite("s", [case], runner)).pass_rate == 1.0
+    report = await run_suite("s", [case], wrong)
+    failures = report.results[0]["failures"]
+    assert isinstance(failures, list) and len(failures) == 3

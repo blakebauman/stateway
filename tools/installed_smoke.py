@@ -14,17 +14,24 @@ import sys
 from pathlib import Path
 
 
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(f"Installed check failed: {message}")
+
+
 def check(name: str) -> None:
     package = importlib.import_module(name)
-    assert package.__file__ is not None and "site-packages" in package.__file__, name
-    assert Path(package.__file__).with_name("py.typed").is_file(), name
+    location = package.__file__ or ""
+    require("site-packages" in location, f"{name} is not installed from a wheel")
+    require(Path(location).with_name("py.typed").is_file(), f"{name} lacks py.typed")
     for public in package.__all__:
         getattr(package, public)
     for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
         importlib.import_module(module.name)
     distribution = importlib.metadata.distribution(name.replace("_", "-"))
-    assert distribution.metadata["Requires-Python"] == ">=3.14", name
-    assert any(str(file).endswith("/LICENSE") for file in distribution.files or ()), name
+    require(distribution.metadata["Requires-Python"] == ">=3.14", f"{name} Python requirement")
+    licensed = any(str(file).endswith("/LICENSE") for file in distribution.files or ())
+    require(licensed, f"{name} ships no LICENSE")
 
 
 def main(names: list[str]) -> None:

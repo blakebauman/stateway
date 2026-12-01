@@ -1,0 +1,41 @@
+# Policy registry for the governed docs example. Compiled into a Cedar policy bundle.
+version = "2026.11.30"
+
+[org]
+constraints = [
+  { kind = "denied_patterns", name = "no-secrets", input = "path", patterns = ["*.env*", "*secret*"] },
+]
+
+[[tools]]
+name = "list_docs"
+
+[[tools]]
+name = "read_doc"
+inputs = { path = "string" }
+
+[[tools]]
+name = "write_doc"
+inputs = { path = "string" }
+
+[[agents]]
+agent_id = "docs-assistant"
+version = "1.0.0"
+owner = "docs-team"
+persona = "You are the documentation assistant for the platform team."
+risk_tier = "medium"
+model = "doris-example-model"
+skills = ["answer-from-docs", "update-docs"]
+
+[[agents.intents]]
+name = "answer_question"
+description = "Answer questions from existing documentation. Read-only."
+actions = ["list_docs", "read_doc"]
+
+[[agents.intents]]
+name = "update_docs"
+description = "Edit documentation under docs/. Every write needs approval."
+actions = ["list_docs", "read_doc", "write_doc"]
+approval_required = ["write_doc"]
+constraints = [
+  { kind = "allowed_prefixes", name = "docs-only", input = "path", prefixes = ["docs/"] },
+]

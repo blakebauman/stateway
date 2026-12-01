@@ -48,3 +48,9 @@ def test_packages_follow_naming_and_layout() -> None:
         assert (package / "__init__.py").is_file() and (package / "py.typed").is_file()
         assert (manifest.parent / "README.md").is_file()
         assert (manifest.parent / "tests").is_dir()
+
+
+def test_format_schemas_are_current() -> None:
+    from tools.generate_schemas import main
+
+    assert main(["--check"]) == 0

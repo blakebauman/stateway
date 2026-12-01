@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "CatalogEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "approved_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approved Digest"
+        },
+        "descriptor": {
+          "$ref": "#/$defs/ToolDescriptor"
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "policy_inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PolicyInputType"
+          },
+          "title": "Policy Inputs",
+          "type": "object"
+        },
+        "server": {
+          "title": "Server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "descriptor",
+        "digest"
+      ],
+      "title": "CatalogEntry",
+      "type": "object"
+    },
+    "PolicyInputType": {
+      "enum": [
+        "string",
+        "long"
+      ],
+      "type": "string"
+    },
+    "ToolDescriptor": {
+      "additionalProperties": false,
+      "description": "A tool as an MCP server describes it.",
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "input_schema": {
+          "additionalProperties": true,
+          "title": "Input Schema",
+          "type": "object"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ToolDescriptor",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The persisted ``doris.gateway.catalog.v1`` document.",
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/CatalogEntry"
+      },
+      "title": "Entries",
+      "type": "array"
+    },
+    "schema": {
+      "const": "doris.gateway.catalog.v1",
+      "default": "doris.gateway.catalog.v1",
+      "title": "Schema",
+      "type": "string"
+    }
+  },
+  "required": [
+    "entries"
+  ],
+  "title": "CatalogFile",
+  "type": "object"
+}

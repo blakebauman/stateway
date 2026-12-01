@@ -1,0 +1,33 @@
+# Formats: policy bundles, decision records and registries
+
+Regenerate the schemas with `uv run python tools/generate_schemas.py`. The repository test
+fails when they are stale.
+
+## `doris.decision.v1` (audit log)
+
+Schema: [decision.schema.json](decision.schema.json). Golden fixture:
+[tests/fixtures/decisions.jsonl](../tests/fixtures/decisions.jsonl).
+
+One record per line, appended and fsynced before the action it governs runs. Fields:
+`sequence` (0-based, contiguous), `ts`, `request` (agent, tool, intent, declared policy inputs,
+tenant, run and call IDs), `decision` (ID, outcome, reason code, reasons, policy IDs, bundle
+version and digest, `mode` of `enforce` or `shadow`), `final_outcome` (`allow` or `deny`
+after any approval), `approval`, `prev_hash` and `hash`.
+
+`hash` is `sha256:` plus the SHA-256 of the record's canonical JSON (sorted keys, no
+whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followed by 64 zeros.
+`verify_decision_log()` checks sequence numbers, the chain and every hash, so edits,
+deletions and reordering are detected. Shadow records share the log and carry
+`mode: "shadow"`; replay ignores them.
+
+## `doris.policy.bundle.v1`
+
+Schema: [policy-bundle.schema.json](policy-bundle.schema.json). A compiled bundle holds the
+Cedar policy text, the approval policy text, the Cedar schema they were validated against,
+and the registry snapshot they came from. `digest` covers all of these. Load a bundle by its
+pinned digest with `load_bundle(path, expected_digest=...)`.
+
+## Registry snapshot (TOML input)
+
+Schema: [registry.schema.json](registry.schema.json). See
+[examples/governed_docs/registry.toml](../../../examples/governed_docs/registry.toml).

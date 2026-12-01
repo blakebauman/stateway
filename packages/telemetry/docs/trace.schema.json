@@ -1,0 +1,395 @@
+{
+  "$defs": {
+    "Identifier": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "ModelCallTraced": {
+      "additionalProperties": false,
+      "properties": {
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "finish_reason": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "model": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "model_call",
+          "default": "model_call",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "turn",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "duration_ms",
+        "finish_reason"
+      ],
+      "title": "ModelCallTraced",
+      "type": "object"
+    },
+    "RunEnded": {
+      "additionalProperties": false,
+      "properties": {
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "completed",
+            "max_turns",
+            "error"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "turns": {
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "type": {
+          "const": "run_ended",
+          "default": "run_ended",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "reason",
+        "turns",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "RunEnded",
+      "type": "object"
+    },
+    "RunStarted": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "agent_version": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "intent": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "model": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "policy_bundle_digest": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "skill_bundle_digest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "type": {
+          "const": "run_started",
+          "default": "run_started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "agent_id",
+        "agent_version",
+        "model",
+        "intent",
+        "policy_bundle_digest"
+      ],
+      "title": "RunStarted",
+      "type": "object"
+    },
+    "SkillLoaded": {
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "skill": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "skill_digest": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "skill_version": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "skill_loaded",
+          "default": "skill_loaded",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "turn",
+        "skill",
+        "skill_version",
+        "skill_digest"
+      ],
+      "title": "SkillLoaded",
+      "type": "object"
+    },
+    "ToolCallTraced": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "duration_ms": {
+          "minimum": 0,
+          "title": "Duration Ms",
+          "type": "integer"
+        },
+        "executed": {
+          "title": "Executed",
+          "type": "boolean"
+        },
+        "is_error": {
+          "title": "Is Error",
+          "type": "boolean"
+        },
+        "outcome": {
+          "enum": [
+            "allow",
+            "deny",
+            "escalate"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "policy_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "title": "Policy Ids",
+          "type": "array"
+        },
+        "reason_code": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "skill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "skill_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "tool": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool_call",
+          "default": "tool_call",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "turn",
+        "call_id",
+        "tool",
+        "decision_id",
+        "outcome",
+        "reason_code",
+        "executed",
+        "is_error",
+        "duration_ms"
+      ],
+      "title": "ToolCallTraced",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "model_call": "#/$defs/ModelCallTraced",
+      "run_ended": "#/$defs/RunEnded",
+      "run_started": "#/$defs/RunStarted",
+      "skill_loaded": "#/$defs/SkillLoaded",
+      "tool_call": "#/$defs/ToolCallTraced"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/RunStarted"
+    },
+    {
+      "$ref": "#/$defs/ModelCallTraced"
+    },
+    {
+      "$ref": "#/$defs/SkillLoaded"
+    },
+    {
+      "$ref": "#/$defs/ToolCallTraced"
+    },
+    {
+      "$ref": "#/$defs/RunEnded"
+    }
+  ],
+  "title": "doris.trace.v1"
+}

@@ -1,0 +1,27 @@
+# doris-harness
+
+The governed agent loop. Each turn it:
+1. offers the model only the tools visible to the agent;
+2. validates tool arguments against their JSON Schema;
+3. passes only declared policy inputs to the guard hooks, which run before and after every
+   tool call;
+4. runs tools that were allowed;
+5. emits content-free trace events tagged with the active skill and its version.
+
+**Components:**
+- **`ModelProvider`:** a protocol, with `OpenAICompatibleProvider` (streaming, retries only
+  before output starts) and `RecordedProvider` for offline runs.
+- **`PolicyGuard`:**
+  - checks gateway visibility, then asks the decision point;
+  - sends escalations to an approver;
+  - appends to the audit log *before* returning. If anything fails, including the log
+    write, the call is denied.
+- **Skills:** the system prompt lists skill names and descriptions only. The model calls the
+  built-in `load_skill` tool, which also passes through the guard, to read a skill body.
+- **`Session`:** binds a run to exactly one declared intent.
+- **Prompt composition:** uses PEP 750 template strings. Skill names and descriptions are
+  untrusted text from other teams, so each interpolation is flattened to one bounded line.
+
+See [examples/governed_docs/run.py](../../examples/governed_docs/run.py) for full wiring.
+
+Format: [docs/formats.md](docs/formats.md).

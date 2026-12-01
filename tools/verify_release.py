@@ -20,7 +20,8 @@ from pathlib import Path
 
 def execute(arguments: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     print("Running:", " ".join(arguments), flush=True)
-    subprocess.run(arguments, cwd=cwd, env=env, check=True, timeout=300)
+    # Arguments are a fixed list built in this file; no shell is involved.
+    subprocess.run(arguments, cwd=cwd, env=env, check=True, timeout=300)  # noqa: S603
 
 
 def verify_no_third_party_notices(archives: list[Path]) -> None:
