@@ -3,8 +3,11 @@
 The local log stays the durable, fsynced record that gates every action. Shipping runs
 afterwards and fails open: an unavailable store delays segments but never blocks a
 decision. Each segment is an exact byte copy of a run of complete local records, named by
-its sequence range, so the hash chain verifies across segments and a re-upload after a
-crash rewrites the same object.
+its sequence range, so the hash chain verifies across segments.
+
+Segments are write-once. The shipper never overwrites an object: a re-upload after a crash
+finds the identical object already there and moves on, and an existing object with different
+bytes stops shipping with an error instead of being replaced.
 """
 
 import asyncio
@@ -38,7 +41,10 @@ _SEGMENT = re.compile(r"^(\d{12})-(\d{12})\.jsonl$")
 
 
 class ObjectStore(Protocol):
-    async def put(self, key: str, data: bytes) -> None: ...
+    async def put_new(self, key: str, data: bytes) -> bool:
+        """Create ``key`` only if it doesn't exist. Return False, changing nothing, if it
+        does. Implementations must make the check and the write one atomic step."""
+        ...
 
     async def get(self, key: str) -> bytes | None: ...
 
@@ -57,15 +63,22 @@ class FileObjectStore:
             raise ValueError(f"Invalid object key {key!r}")
         return self.root.joinpath(*parts)
 
-    def _put(self, key: str, data: bytes) -> None:
+    def _put_new(self, key: str, data: bytes) -> bool:
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".partial")
         temporary.write_bytes(data)
-        os.replace(temporary, path)
+        try:
+            # A hard link publishes the complete file atomically and fails if the name exists.
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        finally:
+            temporary.unlink(missing_ok=True)
+        return True
 
-    async def put(self, key: str, data: bytes) -> None:
-        await asyncio.to_thread(self._put, key, data)
+    async def put_new(self, key: str, data: bytes) -> bool:
+        return await asyncio.to_thread(self._put_new, key, data)
 
     async def get(self, key: str) -> bytes | None:
         path = self._path(key)
@@ -231,7 +244,11 @@ class SegmentShipper:
             return 0
         first = checkpoint.next_sequence
         last = first + count - 1
-        await self._store.put(f"{self._prefix}/{first:012d}-{last:012d}.jsonl", data)
+        key = f"{self._prefix}/{first:012d}-{last:012d}.jsonl"
+        if not await self._store.put_new(key, data) and await self._store.get(key) != data:
+            raise DecisionLogError(
+                f"Segment {key} already exists with different content; it was not overwritten"
+            )
         await asyncio.to_thread(_Checkpoint(end, last + 1).write, self._checkpoint)
         self.status.shipped_sequence = last
         self.status.segments += 1

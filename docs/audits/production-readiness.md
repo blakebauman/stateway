@@ -3,20 +3,21 @@
 ## 1. Verdict
 
 **SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1 to SR-6, SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5, SR-6,
-SR-12, SR-13 and SR-14 were fixed afterwards. Three findings remain open, all Medium, and none
-qualifies under the freeze. Two of them, SR-7 and SR-8, are documented as known limitations in
-`SECURITY.md`.
+audit, SR-1 to SR-7 and SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5, SR-6,
+SR-7, SR-12, SR-13 and SR-14 were fixed afterwards. Two findings remain open, both Medium, and
+none qualifies under the freeze. SR-8 is documented as a known limitation in `SECURITY.md`.
 
 ## 2. Remaining risks
 
-Three findings remain open:
+Two findings remain open:
 
-1. Shipped segments can be overwritten, because write-once storage isn't required (SR-7;
-   documented in `SECURITY.md`).
-2. In central mode the caller picks the intent on every call (SR-8; documented in
+1. In central mode the caller picks the intent on every call (SR-8; documented in
    `SECURITY.md`).
-3. The `cedarpy` binding's provenance is unconfirmed (SR-9).
+2. The `cedarpy` binding's provenance is unconfirmed (SR-9).
+
+Shipped segments are write-once from the service's side (SR-7), but anyone else with write
+access to the bucket can still replace them. `SECURITY.md` and the service README require a
+write-once retention lock on production buckets.
 
 ## 3. Scope and verification
 
@@ -85,7 +86,7 @@ and the service logs a warning when it is (SR-13).
 | SR-4 | Audit integrity | Medium | `packages/policy/src/stateway_policy/decision_log.py` (`_claim`); `packages/service/src/stateway_service/config.py` (`dependencies`) | Two writers on one log file would each continue the chain from their own tail, forking it. | Done: `DecisionLog` takes an exclusive `flock` on `<log>.lock` and holds it until `close()`; a second writer in any process gets `DecisionLogError`. The service opens the log only after every configuration check, so a failed start never holds the lock. | Local: `test_compaction.py::test_one_writer_per_log_across_processes` (checks a separate process) | **Fixed** in `0bff72b` | N |
 | SR-5 | Operations | Medium | `packages/policy/src/stateway_policy/enforcement.py` (`Revocations`); `packages/service/src/stateway_service/config.py` (`_reloader`), `app.py` (`_reload`) | Revoking an agent or tool needed a registry edit, a bundle rebuild, a new pinned digest and a restart. | Done: `[revoked]` agents and tools are denied before policy and again after an approval wait. `SIGHUP` re-reads the config and swaps in the revocations, the digest-checked bundle and the catalog together; a failed reload changes nothing, and `/ready` reports `policy_reload`. | Local: `test_policy.py::test_revocations_deny_first_and_after_an_approval_wait`, `test_service.py::test_sighup_applies_revocations_without_a_restart` | **Fixed** | N |
 | SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py` (`verify-log`, `verify-segments`) | Operators could verify the log only by writing Python against `verify_segments` and `cross_verify`. | Done: `stateway verify-log --config` checks the local chain and cross-checks it against every shipped copy; `stateway verify-segments` checks a shipped copy from storage alone. Both print JSON, exit 0, 1 or 2, take no lock, and ignore a last line still being written. | Local: `test_service.py::test_operators_verify_the_log_from_the_command_line` | **Fixed** | N |
-| SR-7 | Audit integrity | Medium | `packages/service/src/stateway_service/storage.py:37` | Segments can be overwritten by anyone with write access to the bucket. `cross_verify` catches a local mismatch, but storage alone can't prove a segment wasn't replaced together with its successors. | Document write-once storage (S3 Object Lock in compliance mode, or an equivalent retention lock) as required for production. Consider conditional puts (`If-None-Match: *`). | Unverified | Open; documented as a known limitation in `SECURITY.md` | N |
+| SR-7 | Audit integrity | Medium | `packages/policy/src/stateway_policy/shipping.py` (`ObjectStore.put_new`, `_ship_once`); `packages/service/src/stateway_service/storage.py` (`S3ObjectStore.put_new`) | The shipper overwrote segment objects, so a replaced segment couldn't be told apart from a re-upload. | Done: segments are write-once. S3 uploads use `If-None-Match: *` and files are published with `os.link`, so an existing key is never replaced. An identical existing object counts as shipped; a different one stops shipping with an error. Production buckets need a write-once retention lock against other writers, as `SECURITY.md` and the service README say. | Local: `test_shipping.py::test_segments_are_write_once`, `test_service.py::test_s3_store_puts_gets_and_lists_with_stubbed_api`; behavior against real S3 or R2 is Unverified | **Fixed** (residual risk documented) | N |
 | SR-8 | Policy | Medium | `app.py:12`, `:245` | In central mode the caller picks the intent on every call through `stateway-intent`, so intent binding and the confidence bands are enforced only on the client. | Bind the intent per run on the server, for example from a token claim, or document this as a trust assumption in the service README. | Local (code) | Open; documented as a known limitation in `SECURITY.md` | N |
 | SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml:11`; `ROADMAP.md` | The maintainer and source of `cedarpy` are still unconfirmed (ADR-0001). | Confirm provenance, or build a stateway-owned binding over the upstream Cedar Rust crate. | Unverified | Open | N |
 | SR-10 | Approvals | Low | `packages/policy/src/stateway_policy/approval_queue.py:205-209` | An approval landing as the wait was cancelled left the queue and the decision log disagreeing. | Done: when the row was already decided at the deadline, the stored decision is returned. | Local: `test_approval_queue.py` | **Fixed** in `8576e17` | N |

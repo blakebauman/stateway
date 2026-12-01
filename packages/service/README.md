@@ -93,6 +93,15 @@ range, so `stateway_policy.verify_segments()` can verify the chain from storage 
 - **Shutdown.** The final records are shipped when the service stops.
 - **Destinations.** `s3://bucket/prefix` works with any S3-compatible API; set
   `endpoint_url` for services other than AWS. `file:///path` writes to a mounted volume.
+- **Write-once.** The service never overwrites a segment. S3 uploads are conditional
+  (`If-None-Match: *`), so the store itself refuses to replace an existing key. If a key
+  already holds different bytes, shipping stops with an error and `/ready` reports the
+  destination as failing. Use a store that supports conditional writes; one that ignores the
+  condition would overwrite.
+- **Retention.** The service's own writes can't replace segments, but anyone else with write
+  access to the bucket still can. In production, enable a write-once retention lock on the
+  bucket, such as S3 Object Lock in compliance mode, and give the service only permission to
+  create objects.
 - **Credentials.** They come from the standard AWS environment variables, shared
   configuration or an instance role, never from this file.
 - **Several service instances.** Give each its own `log_id`.

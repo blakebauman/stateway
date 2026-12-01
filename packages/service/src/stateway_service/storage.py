@@ -34,14 +34,27 @@ class S3ObjectStore:
         client: S3Client = boto3.client("s3", endpoint_url=endpoint_url, region_name=region)
         return cls(bucket, client)
 
-    async def put(self, key: str, data: bytes) -> None:
-        await asyncio.to_thread(
-            self._client.put_object,
-            Bucket=self._bucket,
-            Key=key,
-            Body=data,
-            ContentType="application/x-ndjson",
-        )
+    async def put_new(self, key: str, data: bytes) -> bool:
+        """A conditional PutObject (``If-None-Match: *``): the store refuses to replace an
+        existing key. A store that ignores the condition would overwrite, so check that yours
+        supports conditional writes."""
+
+        def write() -> bool:
+            try:
+                self._client.put_object(
+                    Bucket=self._bucket,
+                    Key=key,
+                    Body=data,
+                    ContentType="application/x-ndjson",
+                    IfNoneMatch="*",
+                )
+            except ClientError as error:
+                if error.response.get("Error", {}).get("Code") in {"PreconditionFailed", "412"}:
+                    return False
+                raise
+            return True
+
+        return await asyncio.to_thread(write)
 
     async def get(self, key: str) -> bytes | None:
         def read() -> bytes | None:

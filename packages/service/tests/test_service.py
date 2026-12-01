@@ -19,6 +19,7 @@ import httpx2
 import jwt
 import pytest
 import uvicorn
+from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -470,7 +471,14 @@ def test_s3_store_puts_gets_and_lists_with_stubbed_api() -> None:
             "Key": "decisions/n/000000000000-000000000000.jsonl",
             "Body": b"{}\n",
             "ContentType": "application/x-ndjson",
+            "IfNoneMatch": "*",
         },
+    )
+    stub.add_client_error(
+        "put_object", service_error_code="PreconditionFailed", http_status_code=412
+    )
+    stub.add_client_error(
+        "put_object", service_error_code="ConditionalRequestConflict", http_status_code=409
     )
     stub.add_response(
         "get_object",
@@ -489,7 +497,10 @@ def test_s3_store_puts_gets_and_lists_with_stubbed_api() -> None:
 
     async def exercise() -> tuple[bytes | None, bytes | None, list[str]]:
         key = "decisions/n/000000000000-000000000000.jsonl"
-        await store.put(key, b"{}\n")
+        assert await store.put_new(key, b"{}\n") is True
+        assert await store.put_new(key, b"{}\n") is False, "412: the key already exists"
+        with pytest.raises(ClientError, match="ConditionalRequestConflict"):
+            await store.put_new(key, b"{}\n")
         return (
             await store.get(key),
             await store.get("missing"),
