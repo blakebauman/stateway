@@ -47,5 +47,6 @@ stateway puts a policy enforcement point in front of every agent tool call:
 - **The tool catalog file is not signed.** Set `catalog_digest` to pin it.
 
 An independent review of the policy, service, identity, logging and skill-signing code found
-one high and several medium-severity issues, all fixed with regression tests. See the
-commits from December 2026.
+one high and several medium-severity issues, all fixed with regression tests. See pull request
+#1, merged on November 30, 2026. The production readiness audit and its status are in
+[docs/audits/production-readiness.md](docs/audits/production-readiness.md).
