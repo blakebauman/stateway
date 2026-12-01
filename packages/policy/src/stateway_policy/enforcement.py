@@ -2,8 +2,14 @@
 
 Used by the in-process guard hooks (stateway-harness) and the central service (stateway-service),
 so both apply the same order: visibility, decision, approval, then a durable audit record.
+
+Requests are made recordable before anything else: undeclared inputs are dropped, and
+identifiers that are not identifier-like are replaced by a digest. A caller or model therefore
+cannot carry prompt or tool content into the append-only decision log.
 """
 
+import hashlib
+import re
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -13,9 +19,49 @@ from pydantic import JsonValue
 
 from .approvals import ApprovalOutcome, ApprovalRequest, Approver, DenyAllApprover, request_approval
 from .decision_log import DecisionLog, DecisionRecord
-from .pdp import Decision, DecisionRequest, Outcome, PolicyDecisionPoint
+from .pdp import Decision, DecisionRequest, Outcome, PolicyDecisionPoint, undeclared_inputs_reason
+from .registry import RegistrySnapshot
 
-__all__ = ["Enforcement", "Enforcer"]
+__all__ = ["Enforcement", "Enforcer", "recordable_identifier", "recordable_request"]
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
+
+
+def recordable_identifier(value: str) -> str:
+    """Keep identifier-like values; replace anything else with a short digest. Registered
+    agent, tool and intent names always match, so a replaced value can only be denied."""
+    if _IDENTIFIER.fullmatch(value):
+        return value
+    return "sha256:" + hashlib.sha256(value.encode()).hexdigest()[:32]
+
+
+def recordable_request(
+    request: DecisionRequest, registry: RegistrySnapshot
+) -> tuple[DecisionRequest, tuple[str, str] | None]:
+    """Return the request as it may be recorded, and a denial when inputs were dropped.
+
+    Only inputs the tool declares are kept. Undeclared inputs make the call invalid, so the
+    caller gets ``invalid_policy_input`` instead of a decision on the remaining inputs.
+    """
+    tool = recordable_identifier(request.tool)
+    spec = registry.tool(tool)
+    declared = spec.inputs if spec is not None else {}
+    undeclared = [name for name in request.inputs if name not in declared]
+    clean = request.model_copy(
+        update={
+            "agent_id": recordable_identifier(request.agent_id),
+            "tool": tool,
+            "intent": recordable_identifier(request.intent),
+            "inputs": {k: v for k, v in request.inputs.items() if k in declared},
+            "tenant_id": recordable_identifier(request.tenant_id),
+            "run_id": recordable_identifier(request.run_id),
+            "call_id": recordable_identifier(request.call_id),
+        }
+    )
+    problem = None
+    if undeclared and spec is not None:
+        problem = ("invalid_policy_input", undeclared_inputs_reason(undeclared))
+    return clean, problem
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +111,15 @@ class Enforcer:
         hidden: tuple[str, str] | None = None,
         arguments: Mapping[str, JsonValue] | None = None,
     ) -> Enforcement:
-        """``hidden`` is a capability-plane denial (code, reason) from the tool gateway."""
+        """``hidden`` is a capability-plane denial (code, reason) from the tool gateway.
+
+        Every decision and record uses the recordable form of ``request``.
+        """
         decision_id = f"dec_{uuid.uuid4().hex}"
-        if hidden is not None:
-            code, reason = hidden
+        request, problem = recordable_request(request, self.pdp.bundle.registry)
+        rejection = hidden if hidden is not None else problem
+        if rejection is not None:
+            code, reason = rejection
             decision = Decision(
                 decision_id=decision_id,
                 outcome="deny",
@@ -80,7 +131,7 @@ class Enforcer:
             )
         else:
             decision = self.pdp.decide(request, decision_id=decision_id)
-        if self._shadow is not None:
+        if self._shadow is not None and problem is None:
             shadow = self._shadow.decide(request, decision_id=f"{decision_id}_shadow")
             self.log.append(request, shadow, final_outcome=_final(shadow.outcome, None))
         approval: ApprovalOutcome | None = None

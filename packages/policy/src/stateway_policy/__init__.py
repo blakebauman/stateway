@@ -30,7 +30,7 @@ from .decision_log import (
     verify_decision_lines,
     verify_decision_log,
 )
-from .enforcement import Enforcement, Enforcer
+from .enforcement import Enforcement, Enforcer, recordable_identifier, recordable_request
 from .intents import (
     Choice,
     Decider,
@@ -126,6 +126,8 @@ __all__ = [
     "load_bundle",
     "load_registry",
     "read_decisions",
+    "recordable_identifier",
+    "recordable_request",
     "replay",
     "request_approval",
     "save_bundle",

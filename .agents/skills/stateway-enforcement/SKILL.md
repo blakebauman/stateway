@@ -13,6 +13,10 @@ never in one caller. The order is fixed: gateway visibility (`hidden`), decision
 approval on `escalate`, then the durable record. Only `allow`, or `escalate` with an approved
 outcome, becomes a final `allow`.
 
+`recordable_request` runs first: it drops undeclared inputs (denying the call as
+`invalid_policy_input`) and replaces identifiers that aren't identifier-like with a digest, so
+no caller or model text reaches the log. Keep every recorded field going through it.
+
 Callers deny on any failure. `PolicyGuard.before_tool_call` turns `DecisionLogError` into
 `audit_unavailable` and any other exception into `guard_error`; the service returns an error
 result or `503 audit_unavailable`. Policy inputs reach the request only through the declared
