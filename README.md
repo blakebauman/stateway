@@ -81,6 +81,21 @@ make help    # list every target
 when they are out of date. `make audit` checks every locked dependency against known
 advisories.
 
+### Central mode on your machine
+
+`make serve` provisions `build/local/` from the governed docs example and starts the service in
+Docker on `http://127.0.0.1:8080`, in front of the example docs MCP server. The decision log,
+approvals and shipped segments live on a Docker volume and survive restarts. Two static
+bearer tokens, one for the agent and one for an approver, are in `build/local/tokens.json`.
+`make serve-stop` stops the stack and keeps the volume.
+
+```sh
+make serve
+docker compose -f deploy/local/compose.yaml exec stateway \
+  stateway verify-log --config /etc/stateway/service.toml
+docker compose -f deploy/local/compose.yaml kill -s HUP stateway   # reload policy and [revoked]
+```
+
 ## Security
 
 See [SECURITY.md](SECURITY.md) for the security model, known limitations and how to report

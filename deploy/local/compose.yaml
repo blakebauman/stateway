@@ -1,0 +1,51 @@
+# Local central mode: the stateway service in front of the example docs MCP server.
+# Run `make serve` from the repository root; it provisions build/local/ and starts both.
+
+name: stateway-local
+
+services:
+  stateway:
+    build:
+      context: ../..
+    image: stateway-service:local
+    env_file: ../../build/local/stateway.env
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ../../build/local/config:/etc/stateway:ro
+      - stateway-data:/var/lib/stateway
+    depends_on:
+      - docs
+    # Shutdown ships the final log segments, so give it time.
+    stop_grace_period: 60s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+  docs:
+    image: stateway-service:local
+    entrypoint: ["python", "-m", "examples.governed_docs.serve_docs"]
+    command: ["--host", "0.0.0.0", "--port", "8081", "--allowed-host", "docs:*"]
+    working_dir: /opt/stateway
+    # The image's health check probes the service port, so check this server's port instead.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8081), 2)"]
+      interval: 10s
+      timeout: 3s
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../examples:/opt/stateway/examples:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  # Holds the decision log, its lock file, approvals and shipped segments across restarts.
+  stateway-data:
