@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from jsonschema import Draft202012Validator
@@ -270,15 +270,15 @@ class Agent:
             policy_inputs=_policy_inputs(self._tools.policy_inputs(call.name), call.arguments),
         )
         if errors:
-            verdict = GuardVerdict(
-                allowed=False,
-                decision_id="not_evaluated",
-                outcome="deny",
-                reason_code="invalid_arguments",
-                message="Invalid arguments: " + json.dumps(errors),
+            # Recorded like any denial, with a generic reason: validation messages can echo
+            # argument values. The details go back to the model only.
+            context = replace(
+                context,
+                rejection=("invalid_arguments", "Arguments do not match the tool schema"),
             )
-        else:
-            verdict = await self._guard.before_tool_call(context)
+        verdict = await self._guard.before_tool_call(context)
+        if errors and not verdict.allowed:
+            verdict = replace(verdict, message=f"{verdict.message}; {json.dumps(errors)}")
         executed = False
         if verdict.allowed:
             raw = await self._tools.call(config.agent_id, call.name, call.arguments)

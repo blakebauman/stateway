@@ -90,6 +90,8 @@ class ServiceDependencies:
     shippers: tuple[SegmentShipper, ...] = ()
     ship_interval_seconds: float = 30
     retain_local_records: int | None = None
+    discovery_interval_seconds: float | None = 300
+    """Re-check upstream tools against the approved catalog this often. None disables."""
     """Compact the local log down to this many shipped records. Needs shippers."""
 
 
@@ -200,13 +202,16 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             return _error("Unauthenticated")
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
         entry = deps.catalog.get(params.name)
-        if entry is not None:
-            errors = [
-                e.message
-                for e in Draft202012Validator(entry.descriptor.input_schema).iter_errors(arguments)
-            ]
+        # Visibility first: a hidden tool's schema is never consulted, so its parameters
+        # cannot be learned from validation errors.
+        rejection: tuple[str, str] | None = gateway.denial(agent, params.name)
+        errors: list[str] = []
+        if rejection is None and entry is not None:
+            validator = Draft202012Validator(entry.descriptor.input_schema)
+            errors = [e.message for e in validator.iter_errors(arguments)][:10]
             if errors:
-                return _error("Invalid arguments: " + json.dumps(errors[:10]))
+                # Recorded with a generic reason: validation messages can echo argument values.
+                rejection = ("invalid_arguments", "Arguments do not match the tool schema")
         declared = entry.policy_inputs if entry is not None else {}
         inputs: dict[str, str | int] = {}
         for name, kind in declared.items():
@@ -226,13 +231,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             call_id=str(ctx.request_id or "unknown"),
         )
         try:
-            enforcement = await deps.enforcer.enforce(
-                request, hidden=gateway.denial(agent, params.name)
-            )
+            enforcement = await deps.enforcer.enforce(request, hidden=rejection)
         except DecisionLogError:
             return _error("Denied: the decision could not be recorded")
+        detail = f"; {json.dumps(errors)}" if errors else ""
         result = _error(
-            f"Denied: {enforcement.explain()} (decision {enforcement.decision.decision_id})"
+            f"Denied: {enforcement.explain()}{detail} (decision {enforcement.decision.decision_id})"
         )
         if enforcement.allowed:
             outcome = await gateway.call(agent, params.name, arguments)
@@ -390,6 +394,27 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             except DecisionLogError:
                 _log.warning("Decision log compaction failed; will retry")
 
+    async def _discover(connections: Mapping[str, McpClientConnection]) -> None:
+        """Compare what each upstream offers now with the approved catalog. A changed tool
+        is hidden until its owner approves the new digest; a new tool arrives disabled."""
+        for name, connection in connections.items():
+            try:
+                report = deps.catalog.discover(name, await connection.list_tools())
+            except Exception as error:
+                _log.warning("Tool discovery failed for %s (%s)", name, type(error).__name__)
+                continue
+            for tool in report.changed:
+                _log.warning("Tool %s on %s changed; hidden until re-approved", tool, name)
+            for tool in report.added:
+                _log.info("Tool %s on %s discovered; disabled until enabled", tool, name)
+
+    async def _discovery_loop(
+        connections: Mapping[str, McpClientConnection], interval_seconds: float
+    ) -> None:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            await _discover(connections)
+
     async def _retention_loop() -> None:
         while True:
             await asyncio.sleep(deps.ship_interval_seconds)
@@ -400,8 +425,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if deps.approvals is not None:
             await deps.approvals.expire_pending()
         async with AsyncExitStack() as stack:
+            connections: dict[str, McpClientConnection] = {}
             for name, target in deps.upstreams.items():
-                gateway.attach(name, await stack.enter_async_context(McpClientConnection(target)))
+                connection = await stack.enter_async_context(McpClientConnection(target))
+                connections[name] = connection
+                gateway.attach(name, connection)
+            await _discover(connections)
             await stack.enter_async_context(mcp_server.session_manager.run())
             tasks = [
                 asyncio.create_task(shipper.run(interval_seconds=deps.ship_interval_seconds))
@@ -409,6 +438,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             ]
             if deps.shippers and deps.retain_local_records is not None:
                 tasks.append(asyncio.create_task(_retention_loop()))
+            if connections and deps.discovery_interval_seconds is not None:
+                tasks.append(
+                    asyncio.create_task(
+                        _discovery_loop(connections, deps.discovery_interval_seconds)
+                    )
+                )
             try:
                 yield
             finally:

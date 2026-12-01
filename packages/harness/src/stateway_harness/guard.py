@@ -38,6 +38,8 @@ class ToolCallContext:
     call: ToolCall
     policy_inputs: Mapping[str, str | int]
     on_behalf_of: str | None = None
+    rejection: tuple[str, str] | None = None
+    """A denial found before policy, such as invalid arguments. Still recorded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +108,7 @@ class PolicyGuard:
         )
         try:
             hidden = self._visibility(request.agent_id, request.tool) if self._visibility else None
+            hidden = hidden or context.rejection
             enforcement = await self._enforcer.enforce(request, hidden=hidden)
         except DecisionLogError:
             return _refused("audit_unavailable", "the decision could not be recorded")

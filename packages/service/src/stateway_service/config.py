@@ -1,5 +1,6 @@
 """Service configuration: a TOML file plus environment variables for secrets."""
 
+import hashlib
 import os
 import tomllib
 from collections.abc import Mapping
@@ -90,6 +91,9 @@ class ServiceConfig(BaseModel):
     policy_bundle: Path
     policy_bundle_digest: str
     catalog: Path
+    catalog_digest: str | None = None
+    """When set, the catalog file must hash to this ``sha256:`` digest."""
+    discovery_interval_seconds: float | None = Field(default=300, gt=0)
     decision_log: Path
     trace_log: Path | None = None
     host: str = "127.0.0.1"
@@ -171,7 +175,8 @@ def dependencies(
             approver=QueueApprover(queue) if queue is not None else None,
             approval_timeout_seconds=config.approval_timeout_seconds,
         ),
-        catalog=ToolCatalog.load(config.catalog),
+        catalog=_load_catalog(config),
+        discovery_interval_seconds=config.discovery_interval_seconds,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
         verifier=_verifier(config.auth, env, config.tenant_id),
@@ -187,6 +192,14 @@ def dependencies(
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _load_catalog(config: ServiceConfig) -> ToolCatalog:
+    if config.catalog_digest is not None:
+        actual = "sha256:" + hashlib.sha256(config.catalog.read_bytes()).hexdigest()
+        if actual != config.catalog_digest:
+            raise ConfigurationError("Tool catalog does not match catalog_digest")
+    return ToolCatalog.load(config.catalog)
 
 
 def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShipper, ...]:
