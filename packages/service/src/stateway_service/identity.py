@@ -6,10 +6,11 @@ import hashlib
 import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
+from time import monotonic
 from typing import Protocol
 
 import jwt
-from jwt import PyJWKClient, PyJWKSet
+from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWKSet
 
 __all__ = [
     "Caller",
@@ -96,10 +97,27 @@ class JwtVerifier:
         self._claim = subject_claim
         self._algorithms = list(algorithms)
         self._required = dict(required_claims or {})
+        self._fetch_lock = asyncio.Lock()
+        self._failed_at: float | None = None
+        self._backoff_seconds = 30.0
 
     async def _key(self, token: str) -> object:
         if isinstance(self._keys, PyJWKClient):
-            return (await asyncio.to_thread(self._keys.get_signing_key_from_jwt, token)).key
+            # While the key endpoint is failing, reject at once instead of starting a fetch
+            # per request; one fetch at a time keeps a slow endpoint from tying up threads.
+            if (
+                self._failed_at is not None
+                and monotonic() - self._failed_at < self._backoff_seconds
+            ):
+                raise jwt.InvalidKeyError("Key endpoint is unavailable")
+            async with self._fetch_lock:
+                try:
+                    key = await asyncio.to_thread(self._keys.get_signing_key_from_jwt, token)
+                except PyJWKClientConnectionError:
+                    self._failed_at = monotonic()
+                    raise jwt.InvalidKeyError("Key endpoint is unavailable") from None
+            self._failed_at = None
+            return key.key
         kid = jwt.get_unverified_header(token).get("kid")
         for key in self._keys.keys:
             if key.key_id == kid:

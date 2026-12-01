@@ -18,6 +18,7 @@ __all__ = [
     "DeniedPatterns",
     "Intent",
     "MaxValue",
+    "MinValue",
     "OrgPolicy",
     "PolicyInputType",
     "PolicyRegistryError",
@@ -26,7 +27,7 @@ __all__ = [
 ]
 
 type Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*(?:[-.][a-z0-9_]+)*$", max_length=64)]
-type PolicyInputType = Literal["string", "long"]
+type PolicyInputType = Literal["string", "path", "long"]
 type RiskTier = Literal["low", "medium", "high"]
 
 SKILL_TOOL = "load_skill"
@@ -51,12 +52,14 @@ class AllowedPrefixes(_Model):
 
 
 class DeniedPatterns(_Model):
-    """Deny when the string input matches a pattern, where ``*`` matches any characters."""
+    """Deny when the string input matches a pattern, where ``*`` matches any characters.
+    With ``case_insensitive``, the input and patterns are compared case-folded."""
 
     kind: Literal["denied_patterns"] = "denied_patterns"
     name: Name
     input: Name
     patterns: tuple[Annotated[str, Field(min_length=1, max_length=1024)], ...] = Field(min_length=1)
+    case_insensitive: bool = False
 
 
 class MaxValue(_Model):
@@ -68,8 +71,17 @@ class MaxValue(_Model):
     maximum: int
 
 
+class MinValue(_Model):
+    """Deny when the integer input is below the minimum."""
+
+    kind: Literal["min_value"] = "min_value"
+    name: Name
+    input: Name
+    minimum: int
+
+
 type Constraint = Annotated[
-    AllowedPrefixes | DeniedPatterns | MaxValue, Field(discriminator="kind")
+    AllowedPrefixes | DeniedPatterns | MaxValue | MinValue, Field(discriminator="kind")
 ]
 
 

@@ -1,5 +1,6 @@
 """The policy decision point: deterministic, fail-closed, explainable."""
 
+import posixpath
 import uuid
 from collections.abc import Mapping
 from typing import Annotated, Literal
@@ -118,6 +119,11 @@ class PolicyDecisionPoint:
             "intent": request.intent,
             "risk_tier": agent.risk_tier,
             "input": dict(request.inputs),
+            "input_folded": {
+                name: value.casefold()
+                for name, value in request.inputs.items()
+                if isinstance(value, str)
+            },
         }
         if request.on_behalf_of is not None:
             context["on_behalf_of"] = request.on_behalf_of
@@ -179,6 +185,22 @@ def _input_problem(declared: Mapping[str, str], supplied: Mapping[str, str | int
         value = supplied[name]
         if kind == "long" and (isinstance(value, bool) or not isinstance(value, int)):
             return f"Policy input {name!r} must be an integer"
-        if kind == "string" and not isinstance(value, str):
+        if kind in ("string", "path") and not isinstance(value, str):
             return f"Policy input {name!r} must be a string"
+        if kind == "path" and isinstance(value, str) and not _canonical_path(value):
+            return f"Policy input {name!r} must be a normalized relative path"
     return None
+
+
+def _canonical_path(value: str) -> bool:
+    """Relative, normalized, no parent segments, no separators other than ``/``. The tool
+    receives exactly this value, so policy and tool agree on what it names."""
+    return (
+        bool(value)
+        and "\0" not in value
+        and "\\" not in value
+        and not value.startswith("/")
+        and posixpath.normpath(value) == value
+        and value != "."
+        and ".." not in value.split("/")
+    )

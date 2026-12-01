@@ -38,10 +38,9 @@ If you aren't sure whether something qualifies, flag it rather than build it.
   `Dockerfile` and CI.
 - **What to audit:** the working tree including uncommitted changes (`git status`, `git diff`).
   Record the base commit.
-- **Checks to run, recording each result:** `uv sync --locked`, `uv run ruff check`,
-  `uv run ruff format --check`, `uv run mypy`, `uv run pytest`,
-  `uv run python tools/verify_release.py`, and `docker build --tag stateway-service:ci .` when
-  Docker is available.
+- **Checks to run, recording each result:** `make sync`, then `make lint`, `make format-check`,
+  `make typecheck`, `make test` and `make release` (together, `make check`), and
+  `make image-check` when Docker is available.
 - **Evidence levels:** label every claim **Local** (proven by a test or command in this checkout),
   **Deployed** (proven by a record from a running deployment) or **Unverified**. A local test
   never proves deployed behavior.

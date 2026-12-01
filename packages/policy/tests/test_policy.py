@@ -24,6 +24,7 @@ from stateway_policy import (
     EngineResult,
     Intent,
     MaxValue,
+    MinValue,
     OrgPolicy,
     PolicyBundle,
     PolicyDecisionPoint,
@@ -394,3 +395,67 @@ def test_partial_last_line_from_a_crash_is_trimmed_at_startup(tmp_path: Path) ->
     )
     log.append(request, pdp.decide(request), final_outcome="allow")
     assert verify_decision_log(path) == 3
+
+
+def hardened() -> PolicyDecisionPoint:
+    tools = (
+        ToolPolicySpec(name="read_doc", inputs={"path": "path"}),
+        ToolPolicySpec(name="refund", inputs={"amount": "long"}),
+    )
+    agent = AgentRecord(
+        agent_id="docs",
+        version="1",
+        owner="o",
+        persona="p",
+        risk_tier="low",
+        model="m",
+        intents=(
+            Intent(
+                name="answer",
+                description="d",
+                actions=("read_doc",),
+                constraints=(AllowedPrefixes(name="docs-only", input="path", prefixes=("docs/",)),),
+            ),
+            Intent(
+                name="refunds",
+                description="d",
+                actions=("refund",),
+                constraints=(
+                    MaxValue(name="cap", input="amount", maximum=100),
+                    MinValue(name="floor", input="amount", minimum=1),
+                ),
+            ),
+        ),
+    )
+    org = OrgPolicy(
+        constraints=(
+            DeniedPatterns(
+                name="no-secrets", input="path", patterns=("*.env*",), case_insensitive=True
+            ),
+        )
+    )
+    snap = RegistrySnapshot(version="1", tools=tools, agents=(agent,), org=org)
+    return PolicyDecisionPoint(compile_bundle(snap))
+
+
+@pytest.mark.parametrize(
+    ("tool", "intent", "value", "code"),
+    [
+        ("read_doc", "answer", "docs/a.md", "permitted"),
+        ("read_doc", "answer", "docs/../../etc/passwd", "invalid_policy_input"),
+        ("read_doc", "answer", "/etc/passwd", "invalid_policy_input"),
+        ("read_doc", "answer", "docs/./a.md", "invalid_policy_input"),
+        ("read_doc", "answer", "docs/a\\b", "invalid_policy_input"),
+        ("read_doc", "answer", "docs/a\0.md", "invalid_policy_input"),
+        ("read_doc", "answer", "docs/X.ENV", "forbidden"),
+        ("refund", "refunds", -5, "forbidden"),
+        ("refund", "refunds", 50, "permitted"),
+    ],
+)
+def test_constraints_resist_the_reviewed_bypasses(
+    tool: str, intent: str, value: str | int, code: str
+) -> None:
+    """Regression for the review finding: traversal, case and negative-value bypasses."""
+    name = "path" if tool == "read_doc" else "amount"
+    request = DecisionRequest(agent_id="docs", tool=tool, intent=intent, inputs={name: value})
+    assert hardened().decide(request).reason_code == code

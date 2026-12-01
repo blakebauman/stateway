@@ -62,6 +62,7 @@
     "PolicyInputType": {
       "enum": [
         "string",
+        "path",
         "long"
       ],
       "type": "string"

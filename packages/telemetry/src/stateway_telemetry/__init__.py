@@ -10,6 +10,7 @@ from .events import (
     SkillLoaded,
     ToolCallTraced,
     TraceEvent,
+    safe_identifier,
     trace_event_adapter,
 )
 from .recorder import (
@@ -37,5 +38,6 @@ __all__ = [
     "attributes",
     "encode",
     "read_jsonl",
+    "safe_identifier",
     "trace_event_adapter",
 ]

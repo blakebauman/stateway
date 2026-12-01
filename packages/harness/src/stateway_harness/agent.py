@@ -4,7 +4,7 @@ import json
 import time
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from jsonschema import Draft202012Validator
@@ -17,6 +17,7 @@ from stateway_telemetry import (
     SkillLoaded,
     ToolCallTraced,
     TraceRecorder,
+    safe_identifier,
 )
 
 from .guard import Guard, GuardVerdict, ToolCallContext, ToolResult
@@ -146,7 +147,7 @@ def _policy_inputs(
     inputs: dict[str, str | int] = {}
     for name, kind in declared.items():
         value = arguments.get(name)
-        if kind == "string" and isinstance(value, str):
+        if kind in ("string", "path") and isinstance(value, str):
             inputs[name] = value
         elif kind == "long" and isinstance(value, int) and not isinstance(value, bool):
             inputs[name] = value
@@ -181,7 +182,10 @@ class Agent:
         result = RunResult(
             run_id=session.run_id, end_reason="max_turns", final_text="", turns=0, usage=Usage()
         )
-        common = {"run_id": session.run_id, "tenant_id": session.tenant_id}
+        common = {
+            "run_id": safe_identifier(session.run_id),
+            "tenant_id": safe_identifier(session.tenant_id),
+        }
         self._telemetry.emit(
             RunStarted(
                 **common,
@@ -270,15 +274,15 @@ class Agent:
             policy_inputs=_policy_inputs(self._tools.policy_inputs(call.name), call.arguments),
         )
         if errors:
-            verdict = GuardVerdict(
-                allowed=False,
-                decision_id="not_evaluated",
-                outcome="deny",
-                reason_code="invalid_arguments",
-                message="Invalid arguments: " + json.dumps(errors),
+            # Recorded like any denial, with a generic reason: validation messages can echo
+            # argument values. The details go back to the model only.
+            context = replace(
+                context,
+                rejection=("invalid_arguments", "Arguments do not match the tool schema"),
             )
-        else:
-            verdict = await self._guard.before_tool_call(context)
+        verdict = await self._guard.before_tool_call(context)
+        if errors and not verdict.allowed:
+            verdict = replace(verdict, message=f"{verdict.message}; {json.dumps(errors)}")
         executed = False
         if verdict.allowed:
             raw = await self._tools.call(config.agent_id, call.name, call.arguments)
@@ -301,7 +305,7 @@ class Agent:
                 active_skill = (entry.name, entry.version)
                 self._telemetry.emit(
                     SkillLoaded(
-                        run_id=session.run_id,
+                        run_id=safe_identifier(session.run_id),
                         tenant_id=session.tenant_id,
                         turn=turn,
                         skill=entry.name,
@@ -311,11 +315,11 @@ class Agent:
                 )
         self._telemetry.emit(
             ToolCallTraced(
-                run_id=session.run_id,
+                run_id=safe_identifier(session.run_id),
                 tenant_id=session.tenant_id,
                 turn=turn,
-                call_id=call.id,
-                tool=call.name[:128],
+                call_id=safe_identifier(call.id),
+                tool=safe_identifier(call.name),
                 decision_id=verdict.decision_id,
                 outcome=verdict.outcome,
                 reason_code=verdict.reason_code,

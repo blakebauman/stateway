@@ -305,13 +305,15 @@ async def test_unwritable_audit_log_blocks_the_action(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_arguments_never_reach_policy_or_tools(tmp_path: Path) -> None:
-    tools, _, codes, _ = await run(tmp_path, calls(("read_doc", {"path": 3})))
+async def test_invalid_arguments_are_recorded_but_never_reach_tools(tmp_path: Path) -> None:
+    """Regression for the review finding: invalid calls used to leave no audit record."""
+    tools, _, codes, result = await run(tmp_path, calls(("read_doc", {"path": 3})))
     assert tools.executed == [] and codes == ["invalid_arguments"]
-    assert (
-        not (tmp_path / "decisions.jsonl").exists()
-        or not (tmp_path / "decisions.jsonl").read_text()
-    )
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.decision.reason_code == "invalid_arguments"
+    assert record.decision.reasons == ("Arguments do not match the tool schema",)
+    assert record.request.inputs == {}
+    assert "is not of type" in result.tool_calls[0].verdict.message
 
 
 @pytest.mark.asyncio

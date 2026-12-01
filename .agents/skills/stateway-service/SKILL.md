@@ -35,5 +35,5 @@ requirements with `--require-hashes`, and runs as the unprivileged `stateway` us
 the user. Keep base images pinned by digest.
 
 Run `uv run pytest packages/service/tests/test_service.py` and build the image with
-`docker build --tag stateway-service:ci .` when the Dockerfile or service dependencies change.
+`make image-check` when the Dockerfile or service dependencies change.
 See [ADR-0008](../../../docs/architecture/adr/0008-deployment-target.md).

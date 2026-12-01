@@ -17,6 +17,7 @@ from .registry import (
     Delegation,
     DeniedPatterns,
     MaxValue,
+    MinValue,
     PolicyRegistryError,
     RegistrySnapshot,
     ToolPolicySpec,
@@ -133,12 +134,20 @@ def _constraint_condition(constraint: Constraint) -> str:
             )
             return f"!({allowed})"
         case DeniedPatterns():
+            if constraint.case_insensitive:
+                folded = f"context.input_folded.{constraint.input}"
+                return " || ".join(
+                    f"{folded} like {cedar_string(pattern.casefold(), pattern=True)}"
+                    for pattern in constraint.patterns
+                )
             return " || ".join(
                 f"{field} like {cedar_string(pattern, pattern=True)}"
                 for pattern in constraint.patterns
             )
         case MaxValue():
             return f"{field} > {constraint.maximum}"
+        case MinValue():
+            return f"{field} < {constraint.minimum}"
 
 
 def _delegation_forbid(
@@ -159,7 +168,12 @@ def _delegation_forbid(
 
 
 def _input_type(constraint: Constraint) -> str:
-    return "long" if isinstance(constraint, MaxValue) else "string"
+    return "long" if isinstance(constraint, (MaxValue, MinValue)) else "string"
+
+
+def _compatible(declared: str | None, needed: str) -> bool:
+    """Path inputs are strings to Cedar, so string constraints apply to them."""
+    return declared == needed or (needed == "string" and declared == "path")
 
 
 def _forbids(
@@ -174,7 +188,7 @@ def _forbids(
     applicable = [
         name
         for name in actions
-        if tools[name].inputs.get(constraint.input) == _input_type(constraint)
+        if _compatible(tools[name].inputs.get(constraint.input), _input_type(constraint))
     ]
     if not applicable:
         raise PolicyRegistryError(
@@ -208,8 +222,16 @@ def _cedar_schema(tools: Mapping[str, ToolPolicySpec]) -> dict[str, object]:
                         "input": {
                             "type": "Record",
                             "attributes": {
-                                name: {"type": "String" if kind == "string" else "Long"}
+                                name: {"type": "Long" if kind == "long" else "String"}
                                 for name, kind in tool.inputs.items()
+                            },
+                        },
+                        "input_folded": {
+                            "type": "Record",
+                            "attributes": {
+                                name: {"type": "String"}
+                                for name, kind in tool.inputs.items()
+                                if kind != "long"
                             },
                         },
                     },

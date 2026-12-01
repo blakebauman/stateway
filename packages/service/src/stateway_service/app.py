@@ -44,7 +44,7 @@ from stateway_policy import (
     Enforcer,
     SegmentShipper,
 )
-from stateway_telemetry import ToolCallTraced, TraceRecorder
+from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
 
 from .identity import IdentityMap, IdentityVerifier
 
@@ -90,6 +90,8 @@ class ServiceDependencies:
     shippers: tuple[SegmentShipper, ...] = ()
     ship_interval_seconds: float = 30
     retain_local_records: int | None = None
+    discovery_interval_seconds: float | None = 300
+    """Re-check upstream tools against the approved catalog this often. None disables."""
     """Compact the local log down to this many shipped records. Needs shippers."""
 
 
@@ -170,6 +172,25 @@ def _header(request: Any, name: str, default: str) -> str:
     return value if isinstance(value, str) and value else default
 
 
+_MAX_BODY = 64 * 1024
+
+
+class _BodyTooLarge(ValueError):
+    pass
+
+
+async def _limited_body(request: Request) -> bytes:
+    """Read at most 64 KiB; larger bodies are rejected without being buffered."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > _MAX_BODY:
+            raise _BodyTooLarge("Request body is too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _error(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
@@ -200,18 +221,21 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             return _error("Unauthenticated")
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
         entry = deps.catalog.get(params.name)
-        if entry is not None:
-            errors = [
-                e.message
-                for e in Draft202012Validator(entry.descriptor.input_schema).iter_errors(arguments)
-            ]
+        # Visibility first: a hidden tool's schema is never consulted, so its parameters
+        # cannot be learned from validation errors.
+        rejection: tuple[str, str] | None = gateway.denial(agent, params.name)
+        errors: list[str] = []
+        if rejection is None and entry is not None:
+            validator = Draft202012Validator(entry.descriptor.input_schema)
+            errors = [e.message for e in validator.iter_errors(arguments)][:10]
             if errors:
-                return _error("Invalid arguments: " + json.dumps(errors[:10]))
+                # Recorded with a generic reason: validation messages can echo argument values.
+                rejection = ("invalid_arguments", "Arguments do not match the tool schema")
         declared = entry.policy_inputs if entry is not None else {}
         inputs: dict[str, str | int] = {}
         for name, kind in declared.items():
             value = arguments.get(name)
-            if (kind == "string" and isinstance(value, str)) or (
+            if (kind in ("string", "path") and isinstance(value, str)) or (
                 kind == "long" and isinstance(value, int) and not isinstance(value, bool)
             ):
                 inputs[name] = value
@@ -227,12 +251,13 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         )
         try:
             enforcement = await deps.enforcer.enforce(
-                request, hidden=gateway.denial(agent, params.name)
+                request, hidden=rejection, arguments=arguments
             )
         except DecisionLogError:
             return _error("Denied: the decision could not be recorded")
+        detail = f"; {json.dumps(errors)}" if errors else ""
         result = _error(
-            f"Denied: {enforcement.explain()} (decision {enforcement.decision.decision_id})"
+            f"Denied: {enforcement.explain()}{detail} (decision {enforcement.decision.decision_id})"
         )
         if enforcement.allowed:
             outcome = await gateway.call(agent, params.name, arguments)
@@ -246,11 +271,11 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             turn = 1
         deps.telemetry.emit(
             ToolCallTraced(
-                run_id=request.run_id[:128] or "unknown",
+                run_id=safe_identifier(request.run_id or "unknown"),
                 tenant_id=request.tenant_id[:128] or "default",
                 turn=turn,
-                call_id=request.call_id[:128],
-                tool=params.name[:128],
+                call_id=safe_identifier(request.call_id or "unknown"),
+                tool=safe_identifier(params.name or "unknown"),
                 decision_id=enforcement.decision.decision_id,
                 outcome=enforcement.decision.outcome,
                 reason_code=enforcement.decision.reason_code,
@@ -282,26 +307,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             "upstreams_connected": all(gateway.connected(name) for name in deps.upstreams),
         }
         ok = all(checks.values())
-        shipping = [
-            {
-                "destination": shipper.status.destination,
-                "shipped_sequence": shipper.status.shipped_sequence,
-                "last_success": shipper.status.last_success.isoformat()
-                if shipper.status.last_success
-                else None,
-                "last_error": shipper.status.last_error,
-                "failures": shipper.status.failures,
-            }
-            for shipper in deps.shippers
-        ]
         # Shipping is asynchronous and fail-open (ADR-0007): it is reported, not gated on.
+        # The endpoint is unauthenticated, so it reports health booleans only.
+        shipping = {
+            shipper.status.destination: shipper.status.last_error is None
+            for shipper in deps.shippers
+        }
         return JSONResponse(
-            {
-                "status": "ready" if ok else "not_ready",
-                "tenant": deps.tenant_id,
-                "checks": checks,
-                "shipping": shipping,
-            },
+            {"status": "ready" if ok else "not_ready", "checks": checks, "shipping": shipping},
             status_code=200 if ok else 503,
         )
 
@@ -310,7 +323,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if agent is None:
             return JSONResponse({"error": "unauthenticated"}, status_code=401)
         try:
-            body = DecisionApiRequest.model_validate_json(await request.body())
+            body = DecisionApiRequest.model_validate_json(await _limited_body(request))
+        except _BodyTooLarge:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
         except ValidationError as error:
             return JSONResponse(
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
@@ -361,7 +376,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if deps.approvals is None or not isinstance(approver, str):
             return JSONResponse({"error": "approvals_not_configured"}, status_code=404)
         try:
-            body = ApprovalDecisionBody.model_validate_json(await request.body())
+            body = ApprovalDecisionBody.model_validate_json(await _limited_body(request))
+        except _BodyTooLarge:
+            return JSONResponse({"error": "body_too_large"}, status_code=413)
         except ValidationError as error:
             return JSONResponse(
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
@@ -390,6 +407,27 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             except DecisionLogError:
                 _log.warning("Decision log compaction failed; will retry")
 
+    async def _discover(connections: Mapping[str, McpClientConnection]) -> None:
+        """Compare what each upstream offers now with the approved catalog. A changed tool
+        is hidden until its owner approves the new digest; a new tool arrives disabled."""
+        for name, connection in connections.items():
+            try:
+                report = deps.catalog.discover(name, await connection.list_tools())
+            except Exception as error:
+                _log.warning("Tool discovery failed for %s (%s)", name, type(error).__name__)
+                continue
+            for tool in report.changed:
+                _log.warning("Tool %s on %s changed; hidden until re-approved", tool, name)
+            for tool in report.added:
+                _log.info("Tool %s on %s discovered; disabled until enabled", tool, name)
+
+    async def _discovery_loop(
+        connections: Mapping[str, McpClientConnection], interval_seconds: float
+    ) -> None:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            await _discover(connections)
+
     async def _retention_loop() -> None:
         while True:
             await asyncio.sleep(deps.ship_interval_seconds)
@@ -400,8 +438,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if deps.approvals is not None:
             await deps.approvals.expire_pending()
         async with AsyncExitStack() as stack:
+            connections: dict[str, McpClientConnection] = {}
             for name, target in deps.upstreams.items():
-                gateway.attach(name, await stack.enter_async_context(McpClientConnection(target)))
+                connection = await stack.enter_async_context(McpClientConnection(target))
+                connections[name] = connection
+                gateway.attach(name, connection)
+            await _discover(connections)
             await stack.enter_async_context(mcp_server.session_manager.run())
             tasks = [
                 asyncio.create_task(shipper.run(interval_seconds=deps.ship_interval_seconds))
@@ -409,6 +451,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             ]
             if deps.shippers and deps.retain_local_records is not None:
                 tasks.append(asyncio.create_task(_retention_loop()))
+            if connections and deps.discovery_interval_seconds is not None:
+                tasks.append(
+                    asyncio.create_task(
+                        _discovery_loop(connections, deps.discovery_interval_seconds)
+                    )
+                )
             try:
                 yield
             finally:

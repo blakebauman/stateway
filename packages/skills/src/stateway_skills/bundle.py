@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .promotion import PromotionRecord, Tier
 from .signing import BundleSignature, verify_bundle_signature
@@ -29,13 +29,26 @@ MANIFEST = "bundle-manifest.json"
 class BundleSkill(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: str
+    name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
     description: str
     version: str
     digest: str
     tier: Tier
     files: dict[str, str]
     promotion: PromotionRecord
+
+    @field_validator("files")
+    @classmethod
+    def _relative_paths(cls, files: dict[str, str]) -> dict[str, str]:
+        for relative in files:
+            parts = relative.split("/")
+            if (
+                relative.startswith("/")
+                or "\\" in relative
+                or any(part in ("", ".", "..") for part in parts)
+            ):
+                raise ValueError(f"Bundle file path must be relative and normalized: {relative}")
+        return files
 
 
 class BundleManifest(BaseModel):

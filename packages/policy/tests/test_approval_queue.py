@@ -1,6 +1,8 @@
 """The durable approval queue and its approver."""
 
 import asyncio
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -78,3 +80,27 @@ async def test_rows_pending_from_a_stopped_process_expire_at_startup(tmp_path: P
     assert stored is not None and not stored.approved and stored.reason == "Expired at startup"
     with pytest.raises(ApprovalConflict):
         await restarted.outcome("unknown")
+
+
+@pytest.mark.asyncio
+async def test_queue_is_private_shows_arguments_caps_agents_and_owns_its_deadline(
+    tmp_path: Path,
+) -> None:
+    """Regressions for review findings on approvals."""
+    queue = ApprovalQueue(tmp_path / "approvals.db")
+    assert stat.S_IMODE(os.stat(tmp_path / "approvals.db").st_mode) == 0o600
+    request = ask("d10").model_copy(update={"arguments": {"path": "docs/a.md", "content": "x"}})
+    waiting = asyncio.create_task(
+        QueueApprover(queue, poll_seconds=0.01, timeout_seconds=5).request(request)
+    )
+    await wait_for_pending(queue)
+    (pending,) = await queue.pending()
+    assert pending.request.arguments == {"path": "docs/a.md", "content": "x"}
+    capped = await QueueApprover(queue, max_pending_per_agent=1).request(ask("d11"))
+    assert not capped.approved and "Too many" in capped.reason
+    await queue.resolve("d10", approved=True, approver="lead", reason="ok")
+    assert (await waiting).approved
+    expired = await QueueApprover(queue, poll_seconds=0.01, timeout_seconds=0.05).request(
+        ask("d12")
+    )
+    assert not expired.approved and expired.reason == "Approval timed out"

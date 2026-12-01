@@ -1,5 +1,6 @@
 """Service configuration: a TOML file plus environment variables for secrets."""
 
+import hashlib
 import os
 import tomllib
 from collections.abc import Mapping
@@ -7,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from jwt import PyJWKClient
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from stateway_gateway import ToolCatalog
 from stateway_policy import (
     ApprovalQueue,
@@ -41,6 +42,13 @@ class ConfigurationError(ValueError):
 class AuthConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    @field_validator("jwks_url")
+    @classmethod
+    def _https_only(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("https://"):
+            raise ValueError("jwks_url must use https://")
+        return value
+
     mode: Literal["jwt", "static"]
     jwks_url: str | None = None
     audience: str | None = None
@@ -57,6 +65,13 @@ class ShippingConfig(BaseModel):
     """Where decision-log segments go. Credentials come from the environment."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @field_validator("endpoint_url")
+    @classmethod
+    def _https_only(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith("https://"):
+            raise ValueError("endpoint_url must use https://")
+        return value
 
     destination: str
     endpoint_url: str | None = None
@@ -76,6 +91,9 @@ class ServiceConfig(BaseModel):
     policy_bundle: Path
     policy_bundle_digest: str
     catalog: Path
+    catalog_digest: str | None = None
+    """When set, the catalog file must hash to this ``sha256:`` digest."""
+    discovery_interval_seconds: float | None = Field(default=300, gt=0)
     decision_log: Path
     trace_log: Path | None = None
     host: str = "127.0.0.1"
@@ -123,8 +141,10 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
         return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
     if not (auth.jwks_url and auth.audience and auth.issuer):
         raise ConfigurationError("JWT auth needs jwks_url, audience and issuer")
+    # Keys are looked up through the JWK set cache, which expires, so a key the identity
+    # provider removes stops verifying within ``lifespan`` seconds.
     return JwtVerifier(
-        PyJWKClient(auth.jwks_url, cache_keys=True),
+        PyJWKClient(auth.jwks_url, cache_keys=False, lifespan=300, timeout=5),
         audience=auth.audience,
         issuer=auth.issuer,
         header=auth.header,
@@ -152,10 +172,14 @@ def dependencies(
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
             DecisionLog(config.decision_log),
-            approver=QueueApprover(queue) if queue is not None else None,
-            approval_timeout_seconds=config.approval_timeout_seconds,
+            approver=QueueApprover(queue, timeout_seconds=config.approval_timeout_seconds)
+            if queue is not None
+            else None,
+            # The queue approver enforces the deadline itself; this outer bound is a backstop.
+            approval_timeout_seconds=config.approval_timeout_seconds + 10,
         ),
-        catalog=ToolCatalog.load(config.catalog),
+        catalog=_load_catalog(config),
+        discovery_interval_seconds=config.discovery_interval_seconds,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
         verifier=_verifier(config.auth, env, config.tenant_id),
@@ -171,6 +195,14 @@ def dependencies(
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _load_catalog(config: ServiceConfig) -> ToolCatalog:
+    if config.catalog_digest is not None:
+        actual = "sha256:" + hashlib.sha256(config.catalog.read_bytes()).hexdigest()
+        if actual != config.catalog_digest:
+            raise ConfigurationError("Tool catalog does not match catalog_digest")
+    return ToolCatalog.load(config.catalog)
 
 
 def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShipper, ...]:

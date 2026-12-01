@@ -120,7 +120,8 @@
         "mapping": {
           "allowed_prefixes": "#/$defs/AllowedPrefixes",
           "denied_patterns": "#/$defs/DeniedPatterns",
-          "max_value": "#/$defs/MaxValue"
+          "max_value": "#/$defs/MaxValue",
+          "min_value": "#/$defs/MinValue"
         },
         "propertyName": "kind"
       },
@@ -133,6 +134,9 @@
         },
         {
           "$ref": "#/$defs/MaxValue"
+        },
+        {
+          "$ref": "#/$defs/MinValue"
         }
       ]
     },
@@ -158,8 +162,13 @@
     },
     "DeniedPatterns": {
       "additionalProperties": false,
-      "description": "Deny when the string input matches a pattern, where ``*`` matches any characters.",
+      "description": "Deny when the string input matches a pattern, where ``*`` matches any characters.\nWith ``case_insensitive``, the input and patterns are compared case-folded.",
       "properties": {
+        "case_insensitive": {
+          "default": false,
+          "title": "Case Insensitive",
+          "type": "boolean"
+        },
         "input": {
           "$ref": "#/$defs/Name"
         },
@@ -276,6 +285,35 @@
       "title": "MaxValue",
       "type": "object"
     },
+    "MinValue": {
+      "additionalProperties": false,
+      "description": "Deny when the integer input is below the minimum.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/Name"
+        },
+        "kind": {
+          "const": "min_value",
+          "default": "min_value",
+          "title": "Kind",
+          "type": "string"
+        },
+        "minimum": {
+          "title": "Minimum",
+          "type": "integer"
+        },
+        "name": {
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "required": [
+        "name",
+        "input",
+        "minimum"
+      ],
+      "title": "MinValue",
+      "type": "object"
+    },
     "Name": {
       "maxLength": 64,
       "pattern": "^[a-z][a-z0-9_]*(?:[-.][a-z0-9_]+)*$",
@@ -327,6 +365,7 @@
     "PolicyInputType": {
       "enum": [
         "string",
+        "path",
         "long"
       ],
       "type": "string"

@@ -72,16 +72,18 @@ supported, because `cryptography`, which signing and token verification rely on,
 publishes Intel macOS wheels.
 
 ```sh
-uv sync --locked
-uv run ruff check
-uv run ruff format --check
-uv run mypy
-uv run pytest
-uv run python tools/verify_release.py
+make sync    # install the locked workspace
+make check   # lint, formatting, types, tests and the isolated release check, as CI runs them
+make help    # list every target
 ```
 
-`uv run python tools/generate_schemas.py` regenerates the JSON Schemas for the versioned
-formats. The test suite fails when they are out of date.
+`make schemas` regenerates the JSON Schemas for the versioned formats. The test suite fails
+when they are out of date.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the security model, known limitations and how to report
+a vulnerability.
 
 ## License
 

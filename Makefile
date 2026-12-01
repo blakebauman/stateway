@@ -1,0 +1,57 @@
+# Development and CI commands. CI runs the same targets, so `make check` locally matches it.
+# Run `make` or `make help` to list targets.
+
+UV ?= uv
+RUN := $(UV) run --locked
+IMAGE ?= stateway-service:dev
+OUT ?= build/example
+ARGS ?=
+
+.DEFAULT_GOAL := help
+.PHONY: help sync fix format lint format-check typecheck test schemas release check \
+	example image image-check clean
+
+help: ## List targets
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+sync: ## Install the locked workspace and dev tools
+	$(UV) sync --locked
+
+fix: ## Apply ruff fixes and formatting
+	$(RUN) ruff check --fix
+	$(RUN) ruff format
+
+format: fix ## Alias for fix
+
+lint: ## Lint with ruff
+	$(RUN) ruff check
+
+format-check: ## Check formatting without changing files
+	$(RUN) ruff format --check
+
+typecheck: ## Type-check with strict mypy
+	$(RUN) mypy
+
+test: ## Run tests; pass pytest arguments with ARGS="packages/policy/tests -k chain"
+	$(RUN) pytest $(ARGS)
+
+schemas: ## Regenerate JSON Schemas for the versioned formats
+	$(RUN) python tools/generate_schemas.py
+
+release: ## Build every package and verify an isolated install
+	$(RUN) python tools/verify_release.py
+
+check: lint format-check typecheck test release ## Run every CI check in CI order
+
+example: ## Run the offline example into OUT (default build/example)
+	$(RUN) python -m examples.governed_docs $(OUT)
+
+image: ## Build the service container image as IMAGE
+	docker build --tag $(IMAGE) .
+
+image-check: image ## Build the image and check it runs as the unprivileged user
+	test "$$(docker image inspect $(IMAGE) --format '{{.Config.User}}')" = stateway
+
+clean: ## Remove caches and build output (keeps .venv)
+	rm -rf .mypy_cache .pytest_cache .ruff_cache .hypothesis build dist
+	find . -name __pycache__ -type d -not -path './.venv/*' -prune -exec rm -rf {} +

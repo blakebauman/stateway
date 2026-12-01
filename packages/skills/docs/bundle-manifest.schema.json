@@ -19,6 +19,8 @@
           "type": "object"
         },
         "name": {
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
           "title": "Name",
           "type": "string"
         },
