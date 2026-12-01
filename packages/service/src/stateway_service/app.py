@@ -68,7 +68,6 @@ class DecisionApiRequest(BaseModel):
     inputs: dict[str, str | int] = Field(default_factory=dict)
     run_id: str = Field(default="unknown", max_length=128)
     call_id: str = Field(default="unknown", max_length=128)
-    tenant_id: str = Field(default="default", max_length=128)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +85,8 @@ class ServiceDependencies:
     approvals: ApprovalQueue | None = None
     approvers: Mapping[str, str] | None = None
     """Verified subjects allowed to decide escalations, mapped to approver names."""
+    tenant_id: str = "default"
+    """The one tenant this deployment serves. Requests cannot choose another."""
     shippers: tuple[SegmentShipper, ...] = ()
     ship_interval_seconds: float = 30
     retain_local_records: int | None = None
@@ -112,8 +113,10 @@ class _Identity:
         verifier: IdentityVerifier,
         identities: IdentityMap,
         approvers: Mapping[str, str],
+        tenant_id: str,
     ) -> None:
         self._app = app
+        self._tenant = tenant_id
         self._verifier = verifier
         self._identities = identities
         self._approvers = dict(approvers)
@@ -136,6 +139,10 @@ class _Identity:
         wants_approvals = scope["path"].startswith(_APPROVER_PATHS)
         if (wants_approvals and approver is None) or (not wants_approvals and agent is None):
             await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+            return
+        claimed = headers.get("stateway-tenant")
+        if claimed is not None and claimed != self._tenant:
+            await JSONResponse({"error": "wrong_tenant"}, status_code=403)(scope, receive, send)
             return
         state = scope.setdefault("state", {})
         state[_AGENT_KEY] = agent
@@ -214,7 +221,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             intent=_header(ctx.request, "stateway-intent", "unspecified"),
             inputs=inputs,
             on_behalf_of=_user(ctx.request),
-            tenant_id=_header(ctx.request, "stateway-tenant", "default"),
+            tenant_id=deps.tenant_id,
             run_id=_header(ctx.request, "stateway-run-id", "unknown"),
             call_id=str(ctx.request_id or "unknown"),
         )
@@ -289,7 +296,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         ]
         # Shipping is asynchronous and fail-open (ADR-0007): it is reported, not gated on.
         return JSONResponse(
-            {"status": "ready" if ok else "not_ready", "checks": checks, "shipping": shipping},
+            {
+                "status": "ready" if ok else "not_ready",
+                "tenant": deps.tenant_id,
+                "checks": checks,
+                "shipping": shipping,
+            },
             status_code=200 if ok else 503,
         )
 
@@ -305,7 +317,10 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 status_code=422,
             )
         decision_request = DecisionRequest(
-            agent_id=agent, on_behalf_of=_user(request), **body.model_dump()
+            agent_id=agent,
+            on_behalf_of=_user(request),
+            tenant_id=deps.tenant_id,
+            **body.model_dump(),
         )
         try:
             enforcement = await deps.enforcer.enforce(decision_request)
@@ -422,6 +437,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 verifier=deps.verifier,
                 identities=deps.identities,
                 approvers=deps.approvers or {},
+                tenant_id=deps.tenant_id,
             )
         ],
         lifespan=lifespan,

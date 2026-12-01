@@ -212,7 +212,7 @@ fixtures ([ADR-0004](adr/0004-trace-store.md)).
 | Runtime human approval | *Escalate* outcome plus the approval broker; timeouts deny. | 3 (protocol, plus an in-memory approver for the example) |
 | Incident response | Kill switch: a bundle that revokes an agent or a tool, plus a gateway *disable*. Decision log export for forensics. | 3 (bundle revocation); runbook later |
 | Identity and delegation | The principal carries agent identity; the user identity comes from upstream authentication. On-behalf-of scopes are recorded but **not issued** by stateway. | Interface in 3; token exchange later |
-| Multi-tenancy | Every record, bundle and log segment carries a tenant ID. Isolation is per deployment for now. | 3 (field); isolation later |
+| Multi-tenancy | One deployment per tenant: its own bundle, catalog, logs, approvals and storage prefix. Requests cannot choose a tenant, and tokens can be bound to one with a claim. | Done after Phase 3 |
 | Data residency | Log segments and bundles go to a configurable store location; content stays off by default. | Configuration in 3 |
 | A2A | Out of scope. A call to another agent is a tool call and passes through the same PEP. | — |
 | Model supply chain | The model ID is pinned in the agent record, recorded in every trace, and a change triggers re-eval. | 3 (record and trace fields) |

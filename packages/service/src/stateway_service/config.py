@@ -47,6 +47,8 @@ class AuthConfig(BaseModel):
     issuer: str | None = None
     header: str = "authorization"
     subject_claim: str = "sub"
+    tenant_claim: str | None = None
+    """When set, a token is valid only if this claim equals the deployment's tenant ID."""
     # The name of the environment variable that holds token hashes, not a secret.
     token_hashes_env: str = "STATEWAY_SERVICE_TOKEN_HASHES"  # noqa: S105
 
@@ -69,6 +71,8 @@ class ShippingConfig(BaseModel):
 class ServiceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    tenant_id: str = Field(default="default", pattern=r"^[A-Za-z0-9._-]{1,128}$")
+    """The one tenant this deployment serves."""
     policy_bundle: Path
     policy_bundle_digest: str
     catalog: Path
@@ -114,7 +118,7 @@ def _static_hashes(variable: str, environ: Mapping[str, str]) -> dict[str, str]:
     return pairs
 
 
-def _verifier(auth: AuthConfig, environ: Mapping[str, str]) -> IdentityVerifier:
+def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> IdentityVerifier:
     if auth.mode == "static":
         return StaticTokenVerifier(_static_hashes(auth.token_hashes_env, environ))
     if not (auth.jwks_url and auth.audience and auth.issuer):
@@ -125,6 +129,7 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str]) -> IdentityVerifier:
         issuer=auth.issuer,
         header=auth.header,
         subject_claim=auth.subject_claim,
+        required_claims={auth.tenant_claim: tenant_id} if auth.tenant_claim else None,
     )
 
 
@@ -153,7 +158,8 @@ def dependencies(
         catalog=ToolCatalog.load(config.catalog),
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
-        verifier=_verifier(config.auth, env),
+        verifier=_verifier(config.auth, env, config.tenant_id),
+        tenant_id=config.tenant_id,
         identities=IdentityMap(config.identities),
         telemetry=TraceRecorder(sinks),
         decision_log_dir=str(config.decision_log.parent),
@@ -195,7 +201,7 @@ def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShi
                     config.decision_log,
                     store,
                     name=name,
-                    prefix=prefix,
+                    prefix=f"{prefix}/{config.tenant_id}",
                     log_id=shipping.log_id,
                     max_records=shipping.max_records,
                 )

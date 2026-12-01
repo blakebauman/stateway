@@ -521,7 +521,12 @@ async def test_service_ships_on_shutdown_and_replica_is_opt_in(tmp_path: Path) -
         ready = (await http.get("/ready")).json()
         assert [item["destination"] for item in ready["shipping"]] == ["primary", "replica"]
     for name in ("primary", "replica"):
-        assert await verify_segments(FileObjectStore(tmp_path / name), log_id="node-1") == 3
+        assert (
+            await verify_segments(
+                FileObjectStore(tmp_path / name), log_id="node-1", prefix="decisions/default"
+            )
+            == 3
+        )
     with pytest.raises(ConfigurationError, match="REPLICA needs"):
         no_shipping = config.model_copy(update={"shipping": None})
         dependencies(no_shipping, replica_env)
@@ -543,7 +548,12 @@ async def test_service_compacts_shipped_records_on_shutdown(tmp_path: Path) -> N
             assert (await http.post("/v1/decisions", json=body)).status_code == 200
     local = tmp_path / "logs" / "decisions.jsonl"
     assert [r.sequence for r in read_decisions(local)] == [3]
-    assert await verify_segments(FileObjectStore(tmp_path / "primary"), log_id="node-1") == 4
+    assert (
+        await verify_segments(
+            FileObjectStore(tmp_path / "primary"), log_id="node-1", prefix="decisions/default"
+        )
+        == 4
+    )
 
 
 @pytest.mark.asyncio
@@ -575,3 +585,48 @@ async def test_delegated_tokens_carry_the_user_into_decisions_only(tmp_path: Pat
     assert listing.status_code in (401, 403)
     (record,) = read_decisions(tmp_path / "decisions.jsonl")
     assert record.request.on_behalf_of == "dana@example.com"
+
+
+@pytest.mark.asyncio
+async def test_each_deployment_serves_exactly_one_tenant(tmp_path: Path) -> None:
+    key, keys = _keys()
+    now = int(time.time())
+
+    def bearer(tenant: str) -> dict[str, str]:
+        claims = {
+            "sub": "svc:docs",
+            "tenant": tenant,
+            "aud": "doris-test",
+            "iss": "https://idp.example",
+            "exp": now + 60,
+        }
+        signed = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "k1"})
+        return {"authorization": f"Bearer {signed}"}
+
+    def deployment(tenant: str) -> ServiceDependencies:
+        base = deps(tmp_path / tenant, {}, MemoryTraceSink())
+        verifier = JwtVerifier(
+            keys,
+            audience="doris-test",
+            issuer="https://idp.example",
+            required_claims={"tenant": tenant},
+        )
+        return replace(base, verifier=verifier, tenant_id=tenant)
+
+    (tmp_path / "acme").mkdir()
+    (tmp_path / "globex").mkdir()
+    body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+    async with running(deployment("acme"), {}) as acme:
+        assert (await acme.get("/ready")).json()["tenant"] == "acme"
+        own = await acme.post("/v1/decisions", json=body, headers=bearer("acme"))
+        foreign = await acme.post("/v1/decisions", json=body, headers=bearer("globex"))
+        header = await acme.post(
+            "/v1/decisions", json=body, headers=bearer("acme") | {"stateway-tenant": "globex"}
+        )
+        in_body = await acme.post(
+            "/v1/decisions", json=body | {"tenant_id": "globex"}, headers=bearer("acme")
+        )
+    assert own.status_code == 200 and foreign.status_code == 401
+    assert header.status_code == 403 and in_body.status_code == 422
+    (record,) = read_decisions(tmp_path / "acme" / "decisions.jsonl")
+    assert record.request.tenant_id == "acme"

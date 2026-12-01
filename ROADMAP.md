@@ -24,5 +24,6 @@
   rotation, a signing CLI, and the signing key ID in traces.
 - [x] On-behalf-of identity: RFC 8693 `act` delegation in central mode, `Session.on_behalf_of`
   in process, `Delegation` policy rules, and the user in decision records but not traces.
-- Tenant isolation beyond per-record tenant IDs.
+- [x] Tenant isolation: one deployment per tenant, enforced tenant on every request and
+  record, tenant-scoped storage prefixes, and optional tenant-bound tokens.
 - Confirm the maintainer and source repository of the `cedarpy` binding (ADR-0001).

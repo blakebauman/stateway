@@ -53,6 +53,29 @@ MCP callers also send:
 | `stateway-turn` | no | Turn number recorded in traces (default 1) |
 | `stateway-tenant` | no | Tenant ID (default `default`) |
 
+## Tenancy: one deployment per tenant
+
+A service instance serves exactly one tenant, `tenant_id` in its configuration. Isolation
+comes from the infrastructure, which a security review can check directly: each tenant gets
+its own container, policy bundle, tool catalog, decision log, approval database and storage
+prefix.
+
+- **Every record carries the tenant.** The configured tenant goes on every decision, trace
+  event and approval. Shipped segments live under `<prefix>/<tenant_id>/<log_id>/`.
+- **Requests cannot choose a tenant.** A `stateway-tenant` header that names another tenant
+  gets 403, and `/v1/decisions` rejects a body containing `tenant_id` (422).
+- **Tokens can be bound to a tenant.** With `[auth] tenant_claim = "tenant"`, a JWT is
+  accepted only if that claim equals this deployment's tenant. A token issued for one tenant
+  is then rejected by every other tenant's deployment, even when they share an identity
+  provider.
+
+```sh
+docker run -d --name stateway-acme -p 8081:8080 \
+  -v ./tenants/acme:/etc/stateway:ro -v acme-data:/var/lib/stateway stateway-service
+docker run -d --name stateway-globex -p 8082:8080 \
+  -v ./tenants/globex:/etc/stateway:ro -v globex-data:/var/lib/stateway stateway-service
+```
+
 ## Shipping the decision log
 
 The local decision log is fsynced before every action; shipping copies it to object storage
@@ -83,6 +106,7 @@ store never holds back the other.
 ## Configuration
 
 ```toml
+tenant_id = "acme"                            # the one tenant this deployment serves
 policy_bundle = "policy-bundle.json"          # relative to this file
 policy_bundle_digest = "sha256:..."           # the service refuses any other bundle
 catalog = "tool-catalog.json"
@@ -119,6 +143,7 @@ audience = "stateway"
 issuer = "https://idp.example.com"
 header = "authorization"
 subject_claim = "sub"
+tenant_claim = "tenant"                       # optional: bind tokens to tenant_id
 ```
 
 The container image runs as an unprivileged user, reads its configuration from

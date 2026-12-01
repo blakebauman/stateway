@@ -85,6 +85,7 @@ class JwtVerifier:
         header: str = "authorization",
         subject_claim: str = "sub",
         algorithms: tuple[str, ...] = ("RS256", "ES256"),
+        required_claims: Mapping[str, str] | None = None,
     ) -> None:
         if not set(algorithms) <= {"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}:
             raise ValueError("Only asymmetric JWT algorithms are allowed")
@@ -94,6 +95,7 @@ class JwtVerifier:
         self._header = header.lower()
         self._claim = subject_claim
         self._algorithms = list(algorithms)
+        self._required = dict(required_claims or {})
 
     async def _key(self, token: str) -> object:
         if isinstance(self._keys, PyJWKClient):
@@ -117,9 +119,11 @@ class JwtVerifier:
                 algorithms=self._algorithms,
                 audience=self._audience,
                 issuer=self._issuer,
-                options={"require": ["exp", "iss", "aud", self._claim]},
+                options={"require": ["exp", "iss", "aud", self._claim, *self._required]},
             )
         except jwt.PyJWTError, ValueError:
+            return None
+        if any(claims.get(name) != value for name, value in self._required.items()):
             return None
         subject = claims.get(self._claim)
         if not isinstance(subject, str) or not subject:
