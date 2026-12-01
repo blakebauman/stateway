@@ -15,8 +15,9 @@ and compiled from each agent's `skills`.
 forbid policies for constraints, delegation, revoked agents and revoked tools, and a separate
 approval policy set. Every policy carries an `@id` (`agent:<id>/intent:<name>/allow:<tool>`,
 `org/constraint:<name>` and so on); decisions and replay cite these IDs, so keep them stable.
-Cedar validation failure rejects the whole bundle. The digest covers policies, approvals and the
-registry, so any change to compiled text changes the digest.
+Cedar validation failure rejects the whole bundle. `bundle_digest` covers policies, approvals and
+the registry, and `PolicyBundle` recomputes it on every construction or load, so a pinned digest
+always describes the policies that run. Keep that validator; never trust a stored digest.
 
 `PolicyDecisionPoint.decide` in `pdp.py` must stay deterministic and fail closed: any exception
 becomes `pdp_error`. Checks run in order: registered agent, permitted intent, declared tool,

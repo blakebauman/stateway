@@ -10,6 +10,11 @@ record, fsyncs it and only then returns. The enforcement point calls it before a
 a failed write raises `DecisionLogError`, which every caller treats as a denial. Never move the
 append after the effect, buffer it, or make it best effort.
 
+Appends are all-or-nothing. `_write_durably` completes short writes or truncates back to the
+starting size; if that rollback fails, the log refuses every later write until restart, because a
+record must never chain onto a partial one. At startup `_tail` trims bytes after the last
+newline, since a partial line was never acknowledged.
+
 Each record's `hash` is the SHA-256 of its canonical JSON (sorted keys, compact separators,
 `hash` omitted) and its `prev_hash` is the previous record's hash, starting from
 `GENESIS_HASH`. Any change to `DecisionRecord`, `DecisionRequest`, `Decision` or
@@ -28,7 +33,9 @@ delays segments but never blocks a call. Segments are exact byte copies named
 `<log>.ship-<name>.json`, so the replica never holds back the primary. A crash between upload and
 checkpoint can produce overlapping segments; `verify_segments` accepts an overlap only when the
 records are byte-identical. Keep the shipper correct when the local file is rewritten by
-compaction.
+compaction. The local chain alone can't detect a rewrite by someone with write access to the
+file, so `cross_verify` checks a local log against its shipped segments, catching forged anchors
+over unshipped records and tail truncation.
 
 `replay` in `replay.py` re-decides enforced records against a candidate bundle and skips shadow
 records. It works only because records hold exactly the declared policy inputs.

@@ -70,6 +70,27 @@ Organize tests by the behavior they exercise. Pytest uses `--import-mode=importl
 `uv run pytest packages/policy/tests/test_policy.py::test_decisions`. Run the example with
 `uv run python -m examples.governed_docs OUTPUT_DIR`.
 
+## Repository skills
+
+- Read [stateway-policy](.agents/skills/stateway-policy/SKILL.md) when changing the registry,
+  Cedar compilation, the decision point, reason codes or intent selection.
+- Read [stateway-decision-log](.agents/skills/stateway-decision-log/SKILL.md) when changing the
+  decision log, its hash chain, compaction, shipping, the replica or replay.
+- Read [stateway-enforcement](.agents/skills/stateway-enforcement/SKILL.md) when changing the
+  `Enforcer`, `PolicyGuard`, approvals or on-behalf-of delegation.
+- Read [stateway-gateway](.agents/skills/stateway-gateway/SKILL.md) when changing the tool
+  catalog, tool visibility, upstream MCP connections or the service's MCP proxy.
+- Read [stateway-skills](.agents/skills/stateway-skills/SKILL.md) when changing SKILL.md loading,
+  promotion, skill bundles or bundle signing.
+- Read [stateway-service](.agents/skills/stateway-service/SKILL.md) when changing central mode:
+  configuration, caller identity, tenant isolation, storage, routes or the container image.
+- Read [stateway-formats](.agents/skills/stateway-formats/SKILL.md) when adding or changing a
+  versioned format, a trace event or a JSON Schema.
+- Read [stateway-evals](.agents/skills/stateway-evals/SKILL.md) when changing golden cases,
+  trajectory grading, ablation or eval evidence.
+- Read [stateway-readiness-audit](.agents/skills/stateway-readiness-audit/SKILL.md) when running
+  a launch readiness or feature-freeze audit.
+
 ## Third-party code
 
 Do not copy or adapt source, fixtures or test suites from other projects into this repository.

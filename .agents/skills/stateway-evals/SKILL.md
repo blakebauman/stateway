@@ -7,7 +7,7 @@ description: Change stateway golden cases, trajectory grading, with/without-skil
 
 `GoldenCase` in `packages/evals/src/stateway_evals/runner.py` fixes a prompt, its intent, the
 expected tool sequence, expected denials and answer fragments. Tools are recorded or mocked by
-the caller; use `RecordedProvider` from the harness so cases replay without a live model.
+the caller, for example with the harness `RecordedProvider`, so cases run without a live model.
 `grade_trajectory` in `trajectory.py` scores in [0, 1]: `in_order` tolerates extra calls with a
 penalty, `exact` passes only on an identical sequence. Keep scores bounded and symmetric.
 
