@@ -55,20 +55,23 @@ three; the repository test fails on stale schemas.
 
 ## Checks
 
-Run all of these before finishing a change:
+The `Makefile` runs every check the way CI does; `make help` lists the targets. Run
+`make check` before finishing a change. It runs, in CI order:
 
 ```sh
-uv run ruff check            # lint (E, F, I, UP, B, ASYNC, RUF; line length 100)
-uv run ruff format --check   # formatting
-uv run mypy                  # strict, pydantic plugin
-uv run pytest                # package tests, root tests/ and the example
-uv run python tools/verify_release.py   # isolated build and install check
+make lint           # ruff check (E, F, I, UP, B, ASYNC, RUF, S, DTZ; line length 100)
+make format-check   # ruff format --check; `make fix` applies fixes and formatting
+make typecheck      # strict mypy with the pydantic plugin
+make test           # package tests, root tests/ and the example
+make release        # isolated build and install check
 ```
+
+`make schemas` regenerates the format schemas, `make example` runs the offline example into
+`build/example`, and `make image-check` builds the service image and checks its user.
 
 Organize tests by the behavior they exercise. Pytest uses `--import-mode=importlib` and
 `asyncio_mode = "strict"`, so async tests need `@pytest.mark.asyncio`. Run one test with
-`uv run pytest packages/policy/tests/test_policy.py::test_decisions`. Run the example with
-`uv run python -m examples.governed_docs OUTPUT_DIR`.
+`make test ARGS=packages/policy/tests/test_policy.py::test_decisions`.
 
 ## Repository skills
 

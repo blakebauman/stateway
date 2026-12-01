@@ -25,13 +25,13 @@ jobs:
           version: "0.12.10"
           python-version: "3.14"
           enable-cache: false
-      - run: uv sync --locked
-      - run: uv run --locked ruff check
-      - run: uv run --locked ruff format --check
-      - run: uv run --locked mypy
-      - run: uv run --locked pytest
+      - run: make sync
+      - run: make lint
+      - run: make format-check
+      - run: make typecheck
+      - run: make test
       - name: Build and verify isolated installation
-        run: uv run --locked python tools/verify_release.py
+        run: make release
 
   container:
     runs-on: ubuntu-24.04
@@ -40,7 +40,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build the service image
-        run: docker build --tag stateway-service:ci .
-      - name: Check the image runs as an unprivileged user
-        run: test "$(docker image inspect stateway-service:ci --format '{{.Config.User}}')" = stateway
+      - name: Build the service image and check it runs as an unprivileged user
+        run: make image-check IMAGE=stateway-service:ci
