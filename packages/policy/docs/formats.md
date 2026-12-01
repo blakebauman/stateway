@@ -20,6 +20,17 @@ whitespace, `hash` omitted). The first record's `prev_hash` is `sha256:` followe
 deletions and reordering are detected. Shadow records share the log and carry
 `mode: "shadow"`; replay ignores them.
 
+## Shipped segments
+
+`SegmentShipper` copies runs of complete records from a local log into objects named
+`<prefix>/<log_id>/<first>-<last>.jsonl`, where `first` and `last` are 12-digit,
+zero-padded sequence numbers. Segment bytes are identical to the local log, so record
+hashes are unchanged. `verify_segments()` downloads a log's segments in order and
+verifies the whole chain. If a crash happens between an upload and its checkpoint, segments
+can overlap (for example `0-1` and `0-3`). Verification accepts an overlap only when the
+overlapping records are byte-identical. Each destination keeps its checkpoint beside the
+local log in `<log>.ship-<name>.json`.
+
 ## `stateway.policy.bundle.v1`
 
 Schema: [policy-bundle.schema.json](policy-bundle.schema.json). A compiled bundle holds the

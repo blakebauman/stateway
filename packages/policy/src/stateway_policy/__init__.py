@@ -24,6 +24,7 @@ from .decision_log import (
     DecisionLogError,
     DecisionRecord,
     read_decisions,
+    verify_decision_lines,
     verify_decision_log,
 )
 from .enforcement import Enforcement, Enforcer
@@ -52,6 +53,13 @@ from .registry import (
     ToolPolicySpec,
 )
 from .replay import ReplayChange, ReplayReport, replay
+from .shipping import (
+    FileObjectStore,
+    ObjectStore,
+    SegmentShipper,
+    ShipperStatus,
+    verify_segments,
+)
 
 __all__ = [
     "DECISION_SCHEMA",
@@ -78,11 +86,13 @@ __all__ = [
     "Enforcer",
     "EngineRequest",
     "EngineResult",
+    "FileObjectStore",
     "Intent",
     "IntentBands",
     "IntentRule",
     "IntentSelection",
     "MaxValue",
+    "ObjectStore",
     "OrgPolicy",
     "Outcome",
     "PendingApproval",
@@ -95,6 +105,8 @@ __all__ = [
     "ReplayChange",
     "ReplayReport",
     "RuleDecider",
+    "SegmentShipper",
+    "ShipperStatus",
     "StaticApprover",
     "ToolPolicySpec",
     "cedar_string",
@@ -106,5 +118,7 @@ __all__ = [
     "request_approval",
     "save_bundle",
     "select_intent",
+    "verify_decision_lines",
     "verify_decision_log",
+    "verify_segments",
 ]

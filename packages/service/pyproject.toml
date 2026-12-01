@@ -8,6 +8,7 @@ requires-python = ">=3.14"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
+    "boto3==1.44.15",
     "stateway-gateway==0.0.0",
     "stateway-policy==0.0.0",
     "stateway-telemetry==0.0.0",

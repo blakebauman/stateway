@@ -1,0 +1,129 @@
+"""Shipping decision-log segments and verifying them in object storage."""
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from stateway_policy import (
+    AgentRecord,
+    DecisionLog,
+    DecisionLogError,
+    DecisionRequest,
+    FileObjectStore,
+    Intent,
+    PolicyDecisionPoint,
+    RegistrySnapshot,
+    SegmentShipper,
+    ToolPolicySpec,
+    compile_bundle,
+    verify_segments,
+)
+
+PDP = PolicyDecisionPoint(
+    compile_bundle(
+        RegistrySnapshot(
+            version="1",
+            tools=(ToolPolicySpec(name="read_doc", inputs={"path": "string"}),),
+            agents=(
+                AgentRecord(
+                    agent_id="docs",
+                    version="1",
+                    owner="o",
+                    persona="p",
+                    risk_tier="low",
+                    model="m",
+                    intents=(Intent(name="answer", description="d", actions=("read_doc",)),),
+                ),
+            ),
+        )
+    )
+)
+
+
+def append(log: DecisionLog, count: int) -> None:
+    request = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"}
+    )
+    for _ in range(count):
+        log.append(request, PDP.decide(request), final_outcome="allow")
+
+
+@pytest.mark.asyncio
+async def test_segments_ship_incrementally_and_verify(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "local" / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    shipper = SegmentShipper(log.path, store, name="primary", log_id="node-1", max_records=3)
+    append(log, 5)
+    assert await shipper.flush() == 5
+    assert await shipper.flush() == 0
+    append(log, 2)
+    assert await shipper.flush() == 2
+    keys = await store.list_keys("decisions/node-1")
+    assert [key.rsplit("/", 1)[-1] for key in keys] == [
+        "000000000000-000000000002.jsonl",
+        "000000000003-000000000004.jsonl",
+        "000000000005-000000000006.jsonl",
+    ]
+    assert shipper.status.shipped_sequence == 6
+    assert await verify_segments(store, log_id="node-1") == 7
+    restarted = SegmentShipper(log.path, store, name="primary", log_id="node-1")
+    assert restarted.status.shipped_sequence == 6 and await restarted.flush() == 0
+
+
+@pytest.mark.asyncio
+async def test_crash_before_checkpoint_leaves_verifiable_overlap(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 2)
+    await SegmentShipper(log.path, store, name="primary").flush()
+    log.path.with_name("decisions.jsonl.ship-primary.json").unlink()  # checkpoint lost
+    append(log, 2)
+    await SegmentShipper(log.path, store, name="primary").flush()
+    assert len(await store.list_keys("decisions/default")) == 2  # 0-1 and 0-3
+    assert await verify_segments(store) == 4
+
+
+@pytest.mark.asyncio
+async def test_tampered_segment_is_detected(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 4)
+    await SegmentShipper(log.path, store, name="primary", max_records=2).flush()
+    _, second = await store.list_keys("decisions/default")
+    original = await store.get(second)
+    assert original is not None
+    await store.put(second, original.replace(b'"read_doc"', b'"write_doc"', 1))
+    with pytest.raises(DecisionLogError, match="modified"):
+        await verify_segments(store)
+
+
+@pytest.mark.asyncio
+async def test_missing_segment_is_detected(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 6)
+    await SegmentShipper(log.path, store, name="primary", max_records=2).flush()
+    _, middle, _ = await store.list_keys("decisions/default")
+    (tmp_path / "bucket" / middle).unlink()
+    with pytest.raises(DecisionLogError, match="missing records 2-3"):
+        await verify_segments(store)
+
+
+@pytest.mark.asyncio
+async def test_replica_keeps_its_own_checkpoint(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    primary = SegmentShipper(log.path, FileObjectStore(tmp_path / "a"), name="primary")
+    replica = SegmentShipper(log.path, FileObjectStore(tmp_path / "b"), name="replica")
+    append(log, 3)
+    assert await primary.flush() == 3
+    append(log, 1)
+    assert await replica.flush() == 4 and await primary.flush() == 1
+    assert await verify_segments(FileObjectStore(tmp_path / "b")) == 4
+
+
+def test_keys_and_names_are_validated(tmp_path: Path) -> None:
+    store = FileObjectStore(tmp_path / "bucket")
+    with pytest.raises(ValueError):
+        asyncio.run(store.put("decisions/../../outside", b"x"))
+    with pytest.raises(ValueError):
+        SegmentShipper(tmp_path / "d.jsonl", store, name="bad/name")

@@ -49,6 +49,11 @@ print(decision.explain())
   - `IntentBands` maps the probability to `bind`, `escalate` or `refuse`. A tie at the top
     always escalates.
   - The decider's answer never enters a policy decision (ADR-0006).
+- **Shipping:**
+  - `SegmentShipper` copies sealed runs of the local log to an `ObjectStore`
+    (`FileObjectStore` here; an S3-compatible store is in `stateway-service`).
+  - Shipping fails open: the local fsync still gates every action.
+  - `verify_segments()` checks the chain across shipped segments.
 - **Shadow and replay:** decide with a second `PolicyDecisionPoint(mode="shadow")`, or
   `replay(read_decisions(path), candidate)` to see which recorded decisions would change.
 

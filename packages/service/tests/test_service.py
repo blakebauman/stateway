@@ -1,6 +1,7 @@
 """The central service: identity, readiness, the MCP proxy and the decision API."""
 
 import asyncio
+import io
 import json
 import time
 from collections.abc import AsyncIterator
@@ -8,9 +9,12 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
+import boto3
 import httpx2
 import jwt
 import pytest
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt import PyJWKSet
 from mcp.client.session import ClientSession
@@ -23,6 +27,7 @@ from stateway_policy import (
     ApprovalQueue,
     DecisionLog,
     Enforcer,
+    FileObjectStore,
     Intent,
     PolicyDecisionPoint,
     QueueApprover,
@@ -31,11 +36,13 @@ from stateway_policy import (
     compile_bundle,
     read_decisions,
     save_bundle,
+    verify_segments,
 )
 from stateway_service import (
     ConfigurationError,
     IdentityMap,
     JwtVerifier,
+    S3ObjectStore,
     ServiceDependencies,
     StaticTokenVerifier,
     build_app,
@@ -412,3 +419,103 @@ mode = "static"
     env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
     with pytest.raises(ConfigurationError, match="both agents and approvers"):
         dependencies(load_config(tmp_path / "service.toml"), env)
+
+
+def test_s3_store_puts_gets_and_lists_with_stubbed_api() -> None:
+    client = boto3.client(
+        "s3",
+        region_name="auto",
+        endpoint_url="https://s3.example.com",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",  # noqa: S106 - offline stub credentials
+    )
+    store = S3ObjectStore("audit", client)
+    stub = Stubber(client)
+    stub.add_response(
+        "put_object",
+        {},
+        {
+            "Bucket": "audit",
+            "Key": "decisions/n/000000000000-000000000000.jsonl",
+            "Body": b"{}\n",
+            "ContentType": "application/x-ndjson",
+        },
+    )
+    stub.add_response(
+        "get_object",
+        {"Body": StreamingBody(io.BytesIO(b"{}\n"), 3)},
+        {"Bucket": "audit", "Key": "decisions/n/000000000000-000000000000.jsonl"},
+    )
+    stub.add_client_error("get_object", service_error_code="NoSuchKey", http_status_code=404)
+    stub.add_response(
+        "list_objects_v2",
+        {
+            "Contents": [{"Key": "decisions/n/000000000000-000000000000.jsonl"}],
+            "IsTruncated": False,
+        },
+        {"Bucket": "audit", "Prefix": "decisions/n/"},
+    )
+
+    async def exercise() -> tuple[bytes | None, bytes | None, list[str]]:
+        key = "decisions/n/000000000000-000000000000.jsonl"
+        await store.put(key, b"{}\n")
+        return (
+            await store.get(key),
+            await store.get("missing"),
+            await store.list_keys("decisions/n"),
+        )
+
+    with stub:
+        found, missing, keys = asyncio.run(exercise())
+    stub.assert_no_pending_responses()
+    assert (found, missing, keys) == (
+        b"{}\n",
+        None,
+        ["decisions/n/000000000000-000000000000.jsonl"],
+    )
+
+
+def shipping_config(tmp_path: Path, bucket: Path) -> Path:
+    bundle = compile_bundle(registry())
+    save_bundle(bundle, tmp_path / "bundle.json")
+    catalog().save(tmp_path / "catalog.json")
+    (tmp_path / "service.toml").write_text(f"""
+policy_bundle = "bundle.json"
+policy_bundle_digest = "{bundle.digest}"
+catalog = "catalog.json"
+decision_log = "logs/decisions.jsonl"
+
+[identities]
+"svc:docs" = "docs"
+
+[shipping]
+destination = "file://{bucket}"
+log_id = "node-1"
+interval_seconds = 60
+
+[auth]
+mode = "static"
+""")
+    return tmp_path / "service.toml"
+
+
+@pytest.mark.asyncio
+async def test_service_ships_on_shutdown_and_replica_is_opt_in(tmp_path: Path) -> None:
+    config = load_config(shipping_config(tmp_path, tmp_path / "primary"))
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    assert [s.status.destination for s in dependencies(config, env).shippers] == ["primary"]
+    replica_env = env | {"STATEWAY_DECISION_LOG_REPLICA": f"file://{tmp_path / 'replica'}"}
+    service = dependencies(config, replica_env)
+    assert [s.status.destination for s in service.shippers] == ["primary", "replica"]
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(service, headers) as http:
+        body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+        for _ in range(3):
+            assert (await http.post("/v1/decisions", json=body)).status_code == 200
+        ready = (await http.get("/ready")).json()
+        assert [item["destination"] for item in ready["shipping"]] == ["primary", "replica"]
+    for name in ("primary", "replica"):
+        assert await verify_segments(FileObjectStore(tmp_path / name), log_id="node-1") == 3
+    with pytest.raises(ConfigurationError, match="REPLICA needs"):
+        no_shipping = config.model_copy(update={"shipping": None})
+        dependencies(no_shipping, replica_env)

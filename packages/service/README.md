@@ -48,6 +48,27 @@ MCP callers also send:
 | `stateway-turn` | no | Turn number recorded in traces (default 1) |
 | `stateway-tenant` | no | Tenant ID (default `default`) |
 
+## Shipping the decision log
+
+The local decision log is fsynced before every action; shipping copies it to object storage
+afterwards (`[shipping]`). Segments are exact copies of local records named by sequence
+range, so `stateway_policy.verify_segments()` can verify the chain from storage alone.
+
+- **Fail-open.** An unavailable store never blocks decisions. `/ready` reports each
+  destination's shipped sequence, last success and last error, but they don't change
+  readiness.
+- **Shutdown.** The final records are shipped when the service stops.
+- **Destinations.** `s3://bucket/prefix` works with any S3-compatible API; set
+  `endpoint_url` for services other than AWS. `file:///path` writes to a mounted volume.
+- **Credentials.** They come from the standard AWS environment variables, shared
+  configuration or an instance role, never from this file.
+- **Several service instances.** Give each its own `log_id`.
+
+**Replica (off by default).** Set `STATEWAY_DECISION_LOG_REPLICA` to a second destination
+URL, plus `STATEWAY_DECISION_LOG_REPLICA_ENDPOINT` and `STATEWAY_DECISION_LOG_REPLICA_REGION`
+if it needs them. The replica ships independently with its own checkpoint, so one failing
+store never holds back the other.
+
 ## Configuration
 
 ```toml
@@ -71,6 +92,13 @@ docs-assistant = ["list_docs", "read_doc", "write_doc"]
 
 [approvers]
 "lead@example.com" = "Docs lead"
+
+[shipping]
+destination = "s3://audit-bucket/stateway"
+endpoint_url = "https://storage.example.com"  # omit for AWS S3
+region = "auto"
+log_id = "stateway-1"
+interval_seconds = 30
 
 [auth]
 mode = "jwt"

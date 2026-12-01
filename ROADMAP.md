@@ -14,8 +14,10 @@
 - [x] Durable approvals: a SQLite-backed queue and approver API in central mode, with
   separate approver identities. A workflow-engine adapter (ADR-0008) can implement the same
   `Approver` protocol later.
-- Deployment adapters: an object-store shipper for decision-log segments, and an optional
-  second sink for decision logs.
+- [x] Decision-log shipping: segments to S3-compatible or file storage, verifiable from
+  storage alone, with an opt-in replica (`STATEWAY_DECISION_LOG_REPLICA`).
+- Local log retention: truncate shipped records while keeping the chain head, so the local
+  file does not grow without bound.
 - [x] Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).
   A model-backed decider waits for eval evidence that it beats the rules.
 - Skill bundle signing; on-behalf-of identity propagation; tenant isolation beyond

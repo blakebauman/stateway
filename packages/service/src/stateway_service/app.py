@@ -13,6 +13,7 @@ The agent is always the verified caller. The session intent comes from the
 checked against the agent's declared intents like any other policy input.
 """
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Mapping
@@ -40,6 +41,7 @@ from stateway_policy import (
     DecisionLogError,
     DecisionRequest,
     Enforcer,
+    SegmentShipper,
 )
 from stateway_telemetry import ToolCallTraced, TraceRecorder
 
@@ -81,6 +83,8 @@ class ServiceDependencies:
     approvals: ApprovalQueue | None = None
     approvers: Mapping[str, str] | None = None
     """Verified subjects allowed to decide escalations, mapped to approver names."""
+    shippers: tuple[SegmentShipper, ...] = ()
+    ship_interval_seconds: float = 30
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -255,8 +259,21 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             "upstreams_connected": all(gateway.connected(name) for name in deps.upstreams),
         }
         ok = all(checks.values())
+        shipping = [
+            {
+                "destination": shipper.status.destination,
+                "shipped_sequence": shipper.status.shipped_sequence,
+                "last_success": shipper.status.last_success.isoformat()
+                if shipper.status.last_success
+                else None,
+                "last_error": shipper.status.last_error,
+                "failures": shipper.status.failures,
+            }
+            for shipper in deps.shippers
+        ]
+        # Shipping is asynchronous and fail-open (ADR-0007): it is reported, not gated on.
         return JSONResponse(
-            {"status": "ready" if ok else "not_ready", "checks": checks},
+            {"status": "ready" if ok else "not_ready", "checks": checks, "shipping": shipping},
             status_code=200 if ok else 503,
         )
 
@@ -336,7 +353,21 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             for name, target in deps.upstreams.items():
                 gateway.attach(name, await stack.enter_async_context(McpClientConnection(target)))
             await stack.enter_async_context(mcp_server.session_manager.run())
-            yield
+            tasks = [
+                asyncio.create_task(shipper.run(interval_seconds=deps.ship_interval_seconds))
+                for shipper in deps.shippers
+            ]
+            try:
+                yield
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for shipper in deps.shippers:
+                    try:
+                        await shipper.flush()
+                    except Exception as error:
+                        shipper.status.last_error = type(error).__name__
 
     app = Starlette(
         routes=[

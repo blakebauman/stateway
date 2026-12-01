@@ -15,14 +15,23 @@ from stateway_policy import (
     Enforcer,
     PolicyDecisionPoint,
     QueueApprover,
+    SegmentShipper,
     load_bundle,
 )
 from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
 from .app import ServiceDependencies
 from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier
+from .storage import store_from_url
 
-__all__ = ["AuthConfig", "ConfigurationError", "ServiceConfig", "dependencies", "load_config"]
+__all__ = [
+    "AuthConfig",
+    "ConfigurationError",
+    "ServiceConfig",
+    "ShippingConfig",
+    "dependencies",
+    "load_config",
+]
 
 
 class ConfigurationError(ValueError):
@@ -40,6 +49,19 @@ class AuthConfig(BaseModel):
     subject_claim: str = "sub"
     # The name of the environment variable that holds token hashes, not a secret.
     token_hashes_env: str = "STATEWAY_SERVICE_TOKEN_HASHES"  # noqa: S105
+
+
+class ShippingConfig(BaseModel):
+    """Where decision-log segments go. Credentials come from the environment."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    destination: str
+    endpoint_url: str | None = None
+    region: str | None = None
+    log_id: str = "default"
+    interval_seconds: float = Field(default=30, gt=0)
+    max_records: int = Field(default=1000, ge=1, le=100_000)
 
 
 class ServiceConfig(BaseModel):
@@ -60,6 +82,7 @@ class ServiceConfig(BaseModel):
     identities: dict[str, str] = Field(default_factory=dict)
     approvals_db: Path | None = None
     approvers: dict[str, str] = Field(default_factory=dict)
+    shipping: ShippingConfig | None = None
     auth: AuthConfig
 
 
@@ -117,6 +140,7 @@ def dependencies(
         raise ConfigurationError("approvers need approvals_db")
     queue = ApprovalQueue(config.approvals_db) if config.approvals_db is not None else None
     sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
+    shippers = _shippers(config, env)
     return ServiceDependencies(
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
@@ -135,4 +159,44 @@ def dependencies(
         allowed_origins=config.allowed_origins,
         approvals=queue,
         approvers=dict(config.approvers),
+        shippers=shippers,
+        ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
     )
+
+
+def _shippers(config: ServiceConfig, env: Mapping[str, str]) -> tuple[SegmentShipper, ...]:
+    """The primary destination from configuration and, when ``STATEWAY_DECISION_LOG_REPLICA``
+    is set, an independent replica with its own checkpoint. The replica is off by default."""
+    shipping = config.shipping
+    replica = env.get("STATEWAY_DECISION_LOG_REPLICA")
+    if shipping is None:
+        if replica:
+            raise ConfigurationError("STATEWAY_DECISION_LOG_REPLICA needs a [shipping] section")
+        return ()
+    targets = [("primary", shipping.destination, shipping.endpoint_url, shipping.region)]
+    if replica:
+        targets.append(
+            (
+                "replica",
+                replica,
+                env.get("STATEWAY_DECISION_LOG_REPLICA_ENDPOINT"),
+                env.get("STATEWAY_DECISION_LOG_REPLICA_REGION"),
+            )
+        )
+    shippers: list[SegmentShipper] = []
+    for name, url, endpoint, region in targets:
+        try:
+            store, prefix = store_from_url(url, endpoint_url=endpoint, region=region)
+            shippers.append(
+                SegmentShipper(
+                    config.decision_log,
+                    store,
+                    name=name,
+                    prefix=prefix,
+                    log_id=shipping.log_id,
+                    max_records=shipping.max_records,
+                )
+            )
+        except ValueError as error:
+            raise ConfigurationError(f"{name} decision-log destination: {error}") from None
+    return tuple(shippers)

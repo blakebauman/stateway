@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
@@ -21,6 +21,7 @@ __all__ = [
     "DecisionLogError",
     "DecisionRecord",
     "read_decisions",
+    "verify_decision_lines",
     "verify_decision_log",
 ]
 
@@ -115,23 +116,28 @@ def read_decisions(path: Path) -> Iterator[DecisionRecord]:
             yield DecisionRecord.model_validate_json(line)
 
 
-def verify_decision_log(path: Path) -> int:
-    """Check sequence numbers and the hash chain. Return the number of records."""
+def verify_decision_lines(lines: Iterable[str]) -> int:
+    """Check sequence numbers and the hash chain over records in order. Return the count."""
     expected_prev = GENESIS_HASH
     count = 0
-    with path.open(encoding="utf-8") as stream:
-        for number, line in enumerate(stream):
-            try:
-                raw = json.loads(line)
-                record = DecisionRecord.model_validate(raw)
-            except ValueError:
-                raise DecisionLogError(f"Record {number} is not a valid decision record") from None
-            if record.sequence != number:
-                raise DecisionLogError(f"Record {number} has sequence {record.sequence}")
-            if record.prev_hash != expected_prev:
-                raise DecisionLogError(f"Record {number} does not chain to its predecessor")
-            if _digest(raw) != record.hash:
-                raise DecisionLogError(f"Record {number} was modified")
-            expected_prev = record.hash
-            count += 1
+    for number, line in enumerate(lines):
+        try:
+            raw = json.loads(line)
+            record = DecisionRecord.model_validate(raw)
+        except ValueError:
+            raise DecisionLogError(f"Record {number} is not a valid decision record") from None
+        if record.sequence != number:
+            raise DecisionLogError(f"Record {number} has sequence {record.sequence}")
+        if record.prev_hash != expected_prev:
+            raise DecisionLogError(f"Record {number} does not chain to its predecessor")
+        if _digest(raw) != record.hash:
+            raise DecisionLogError(f"Record {number} was modified")
+        expected_prev = record.hash
+        count += 1
     return count
+
+
+def verify_decision_log(path: Path) -> int:
+    """Check sequence numbers and the hash chain of a local log. Return the record count."""
+    with path.open(encoding="utf-8") as stream:
+        return verify_decision_lines(stream)
