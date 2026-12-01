@@ -1,9 +1,10 @@
 """Central stateway service: MCP gateway proxy and decision API behind verified identity."""
 
-from .app import DecisionApiRequest, ServiceDependencies, build_app
+from .app import DecisionApiRequest, PolicyState, ServiceDependencies, build_app
 from .config import (
     AuthConfig,
     ConfigurationError,
+    RevokedConfig,
     ServiceConfig,
     ShippingConfig,
     dependencies,
@@ -27,6 +28,8 @@ __all__ = [
     "IdentityMap",
     "IdentityVerifier",
     "JwtVerifier",
+    "PolicyState",
+    "RevokedConfig",
     "S3ObjectStore",
     "ServiceConfig",
     "ServiceDependencies",

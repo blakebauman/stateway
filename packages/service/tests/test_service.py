@@ -4,6 +4,9 @@ import asyncio
 import hashlib
 import io
 import json
+import logging
+import os
+import signal
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -849,11 +852,12 @@ def test_concurrency_and_body_limits_are_configured(
     captured: dict[str, object] = {}
     config = ServiceConfig.model_validate(_minimal_config(tmp_path))
     monkeypatch.setattr(cli, "load_config", lambda path: config)
-    monkeypatch.setattr(cli, "dependencies", lambda config: None)
+    monkeypatch.setattr(cli, "dependencies", lambda config, **options: captured.update(options))
     monkeypatch.setattr(cli, "build_app", lambda deps: "app")
     monkeypatch.setattr(uvicorn, "run", lambda app, **options: captured.update(options))
     assert cli.main(["serve", "--config", str(tmp_path / "service.toml")]) == 0
     assert captured["limit_concurrency"] == 100
+    assert captured["config_path"] == tmp_path / "service.toml"
     with pytest.raises(ValidationError):
         ServiceConfig.model_validate(_minimal_config(tmp_path) | {"max_request_bytes": 10})
     with pytest.raises(ValidationError):
@@ -868,3 +872,73 @@ def _minimal_config(tmp_path: Path) -> dict[str, object]:
         "decision_log": tmp_path / "d.jsonl",
         "auth": {"mode": "static"},
     }
+
+
+def _reloadable_service(tmp_path: Path) -> tuple[Path, str]:
+    bundle = compile_bundle(registry())
+    save_bundle(bundle, tmp_path / "bundle.json")
+    catalog().save(tmp_path / "catalog.json")
+    config_text = f"""
+policy_bundle = "bundle.json"
+policy_bundle_digest = "{bundle.digest}"
+catalog = "catalog.json"
+decision_log = "logs/decisions.jsonl"
+
+[allowlists]
+docs = ["read_doc"]
+
+[identities]
+"svc:docs" = "docs"
+
+[auth]
+mode = "static"
+"""
+    path = tmp_path / "service.toml"
+    path.write_text(config_text)
+    return path, config_text
+
+
+async def _reload_outcome(http: httpx2.AsyncClient, previous: object) -> object:
+    """Send SIGHUP to this process and wait until /ready reports a new reload result."""
+    os.kill(os.getpid(), signal.SIGHUP)
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        status = (await http.get("/ready")).json()["policy_reload"]
+        if status is not previous:
+            return status
+    raise AssertionError("the reload never finished")
+
+
+@pytest.mark.asyncio
+async def test_sighup_applies_revocations_without_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Regression for SR-5: the kill switch needed a new bundle and a restart."""
+    path, config_text = _reloadable_service(tmp_path)
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    service = dependencies(load_config(path), env, config_path=path)
+    body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(service, headers) as http:
+        before = (await http.post("/v1/decisions", json=body)).json()
+        assert (await http.get("/ready")).json()["policy_reload"] is None
+
+        path.write_text(config_text + '\n[revoked]\nagents = ["docs"]\n')
+        assert await _reload_outcome(http, None) is True
+        revoked = (await http.post("/v1/decisions", json=body)).json()
+
+        path.write_text("port = 9999\n" + config_text.replace("sha256:", "sha256:0"))
+        assert await _reload_outcome(http, True) is False
+        still_revoked = (await http.post("/v1/decisions", json=body)).json()
+
+        path.write_text("port = 9999\n" + config_text)
+        with caplog.at_level(logging.WARNING, logger="stateway_service.config"):
+            assert await _reload_outcome(http, False) is True
+        restored = (await http.post("/v1/decisions", json=body)).json()
+    assert before["final_outcome"] == "allow"
+    assert revoked["decision"]["reason_code"] == "revoked_agent"
+    assert still_revoked["decision"]["reason_code"] == "revoked_agent"
+    assert restored["final_outcome"] == "allow"
+    assert "Restart to apply changes to: port" in caplog.text
+    codes = [r.decision.reason_code for r in read_decisions(tmp_path / "logs/decisions.jsonl")]
+    assert codes == ["permitted", "revoked_agent", "revoked_agent", "permitted"]

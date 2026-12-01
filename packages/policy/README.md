@@ -45,6 +45,9 @@ print(decision.explain())
   and so is any evaluation error.
 - **Audit log:** `DecisionLog.append()` fsyncs a hash-chained record before returning.
   `verify_decision_log()` detects edits, deletions and reordering.
+- **Revocations:** `Enforcer(revocations=Revocations(agents=..., tools=...))` denies listed
+  agents and tools before policy, as `revoked_agent` or `revoked_tool`, and again after an
+  approval wait. Assign `enforcer.revocations` or `enforcer.pdp` to change them at runtime.
 - **Approvals:** `request_approval()` denies on timeout or approver failure.
   `DenyAllApprover` is the default. `QueueApprover` waits for a person to resolve the request
   in a SQLite-backed `ApprovalQueue`. Rows expire on timeout and at startup, so a late

@@ -30,6 +30,12 @@ included, at `max_request_bytes`. It signals an oversized streamed body with a
 into a 500. `stateway serve` passes `max_concurrent_requests` to uvicorn as
 `limit_concurrency`.
 
+`SIGHUP` reloads the policy state: `_reloader` in `config.py` re-reads the config file and
+builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[revoked]`), and
+`_reload` in `app.py` re-discovers upstream tools against the new catalog before swapping all
+three in. Any failure keeps the current state. Add a setting to `_RELOADED` only if swapping it
+at runtime is safe.
+
 `/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
 shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
 every shipper and compacts shipped records. The optional replica is off unless

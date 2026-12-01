@@ -9,9 +9,11 @@ description: Change the stateway enforcement path, the harness PolicyGuard, appr
 enforcement path. The harness `PolicyGuard` (`packages/harness/src/stateway_harness/guard.py`)
 and the service `call_tool` and `/v1/decisions` handlers
 (`packages/service/src/stateway_service/app.py`) both call it. Put new enforcement behavior there,
-never in one caller. The order is fixed: gateway visibility (`hidden`), decision, shadow decision,
-approval on `escalate`, then the durable record. Only `allow`, or `escalate` with an approved
-outcome, becomes a final `allow`.
+never in one caller. The order is fixed: revocations, gateway visibility (`hidden`), decision,
+shadow decision, approval on `escalate`, a second revocation check after the approval, then the
+durable record. Only `allow`, or `escalate` with an approved outcome, becomes a final `allow`.
+`enforcer.revocations` and `enforcer.pdp` are swapped at runtime by the service's `SIGHUP`
+reload; `enforce` reads `self.pdp` once per call so one decision never mixes two bundles.
 
 `recordable_request` runs first: it drops undeclared inputs (denying the call as
 `invalid_policy_input`) and replaces identifiers that aren't identifier-like with a digest, so

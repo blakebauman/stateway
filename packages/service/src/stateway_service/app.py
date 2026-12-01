@@ -17,7 +17,8 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+import signal
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from time import monotonic
@@ -42,13 +43,15 @@ from stateway_policy import (
     DecisionLogError,
     DecisionRequest,
     Enforcer,
+    PolicyDecisionPoint,
+    Revocations,
     SegmentShipper,
 )
 from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
 
 from .identity import IdentityMap, IdentityVerifier
 
-__all__ = ["DecisionApiRequest", "ServiceDependencies", "build_app"]
+__all__ = ["DecisionApiRequest", "PolicyState", "ServiceDependencies", "build_app"]
 
 _log = logging.getLogger(__name__)
 _PUBLIC = frozenset({"/health", "/ready"})
@@ -68,6 +71,15 @@ class DecisionApiRequest(BaseModel):
     inputs: dict[str, str | int] = Field(default_factory=dict)
     run_id: str = Field(default="unknown", max_length=128)
     call_id: str = Field(default="unknown", max_length=128)
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyState:
+    """What a reload replaces: the decision point, the tool catalog and the revocations."""
+
+    pdp: PolicyDecisionPoint
+    catalog: ToolCatalog
+    revocations: Revocations
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +107,8 @@ class ServiceDependencies:
     """Largest request body accepted on any route, including ``/mcp``."""
     discovery_interval_seconds: float | None = 300
     """Re-check upstream tools against the approved catalog this often. None disables."""
+    reload: Callable[[], PolicyState] | None = None
+    """Called on ``SIGHUP`` to load a new policy state. None disables reloading."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -230,8 +244,20 @@ def _error(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
 
+def _on_hangup(loop: asyncio.AbstractEventLoop, callback: Callable[[], None]) -> bool:
+    try:
+        loop.add_signal_handler(signal.SIGHUP, callback)
+    except (NotImplementedError, RuntimeError, ValueError) as error:
+        _log.warning("SIGHUP reload is unavailable (%s); restart to apply policy", error)
+        return False
+    return True
+
+
 def build_app(deps: ServiceDependencies) -> Starlette:
     gateway = Gateway(deps.catalog, allowlists=deps.allowlists, connections={})
+    connections: dict[str, McpClientConnection] = {}
+    reload_lock = asyncio.Lock()
+    last_reload: dict[str, bool | None] = {"ok": None}
 
     async def list_tools(
         ctx: Any, params: types.PaginatedRequestParams | None
@@ -255,7 +281,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if agent is None:
             return _error("Unauthenticated")
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
-        entry = deps.catalog.get(params.name)
+        entry = gateway.catalog.get(params.name)
         # Visibility first: a hidden tool's schema is never consulted, so its parameters
         # cannot be learned from validation errors.
         rejection: tuple[str, str] | None = gateway.denial(agent, params.name)
@@ -348,8 +374,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             shipper.status.destination: shipper.status.last_error is None
             for shipper in deps.shippers
         }
+        # Reported, not gated on: a failed reload keeps the last good policy in force.
         return JSONResponse(
-            {"status": "ready" if ok else "not_ready", "checks": checks, "shipping": shipping},
+            {
+                "status": "ready" if ok else "not_ready",
+                "checks": checks,
+                "shipping": shipping,
+                "policy_reload": last_reload["ok"],
+            },
             status_code=200 if ok else 503,
         )
 
@@ -438,12 +470,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             except DecisionLogError:
                 _log.warning("Decision log compaction failed; will retry")
 
-    async def _discover(connections: Mapping[str, McpClientConnection]) -> None:
+    async def _discover(catalog: ToolCatalog) -> None:
         """Compare what each upstream offers now with the approved catalog. A changed tool
         is hidden until its owner approves the new digest; a new tool arrives disabled."""
         for name, connection in connections.items():
             try:
-                report = deps.catalog.discover(name, await connection.list_tools())
+                report = catalog.discover(name, await connection.list_tools())
             except Exception as error:
                 _log.warning("Tool discovery failed for %s (%s)", name, type(error).__name__)
                 continue
@@ -452,12 +484,35 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             for tool in report.added:
                 _log.info("Tool %s on %s discovered; disabled until enabled", tool, name)
 
-    async def _discovery_loop(
-        connections: Mapping[str, McpClientConnection], interval_seconds: float
-    ) -> None:
+    async def _discovery_loop(interval_seconds: float) -> None:
         while True:
             await asyncio.sleep(interval_seconds)
-            await _discover(connections)
+            await _discover(gateway.catalog)
+
+    async def _reload() -> None:
+        """Load and check the new policy state, then swap it in. Any failure keeps the
+        current state. The new catalog is checked against the upstreams before it is used,
+        so a tool whose description changed never becomes visible in between."""
+        if deps.reload is None:
+            return
+        async with reload_lock:
+            try:
+                state = await asyncio.to_thread(deps.reload)
+                await _discover(state.catalog)
+            except Exception as error:
+                last_reload["ok"] = False
+                _log.error("Policy reload failed (%s); the current policy stays in force", error)
+                return
+            gateway.catalog = state.catalog
+            deps.enforcer.pdp = state.pdp
+            deps.enforcer.revocations = state.revocations
+            last_reload["ok"] = True
+            _log.info(
+                "Policy reloaded: bundle %s, %d revoked agents, %d revoked tools",
+                state.pdp.bundle.digest,
+                len(state.revocations.agents),
+                len(state.revocations.tools),
+            )
 
     async def _retention_loop() -> None:
         while True:
@@ -469,12 +524,11 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         if deps.approvals is not None:
             await deps.approvals.expire_pending()
         async with AsyncExitStack() as stack:
-            connections: dict[str, McpClientConnection] = {}
             for name, target in deps.upstreams.items():
                 connection = await stack.enter_async_context(McpClientConnection(target))
                 connections[name] = connection
                 gateway.attach(name, connection)
-            await _discover(connections)
+            await _discover(gateway.catalog)
             await stack.enter_async_context(mcp_server.session_manager.run())
             tasks = [
                 asyncio.create_task(shipper.run(interval_seconds=deps.ship_interval_seconds))
@@ -483,14 +537,16 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             if deps.shippers and deps.retain_local_records is not None:
                 tasks.append(asyncio.create_task(_retention_loop()))
             if connections and deps.discovery_interval_seconds is not None:
-                tasks.append(
-                    asyncio.create_task(
-                        _discovery_loop(connections, deps.discovery_interval_seconds)
-                    )
-                )
+                tasks.append(asyncio.create_task(_discovery_loop(deps.discovery_interval_seconds)))
+            loop = asyncio.get_running_loop()
+            hangup = deps.reload is not None and _on_hangup(
+                loop, lambda: tasks.append(asyncio.create_task(_reload()))
+            )
             try:
                 yield
             finally:
+                if hangup:
+                    loop.remove_signal_handler(signal.SIGHUP)
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)

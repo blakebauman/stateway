@@ -23,7 +23,34 @@ from .decision_log import DecisionLog, DecisionRecord
 from .pdp import Decision, DecisionRequest, Outcome, PolicyDecisionPoint, undeclared_inputs_reason
 from .registry import RegistrySnapshot
 
-__all__ = ["Enforcement", "Enforcer", "recordable_identifier", "recordable_request"]
+__all__ = [
+    "Enforcement",
+    "Enforcer",
+    "Revocations",
+    "recordable_identifier",
+    "recordable_request",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Revocations:
+    """Agents and tools that are denied immediately, before policy is evaluated.
+
+    This is the fast kill switch: the central service reloads it on ``SIGHUP`` without a
+    restart. A revocation compiled into the policy bundle has the same effect but needs a
+    new bundle.
+    """
+
+    agents: frozenset[str] = frozenset()
+    tools: frozenset[str] = frozenset()
+
+    def denial(self, request: DecisionRequest) -> tuple[str, str] | None:
+        if request.agent_id in self.agents:
+            return "revoked_agent", f"Agent {request.agent_id!r} is revoked"
+        if request.tool in self.tools:
+            return "revoked_tool", f"Tool {request.tool!r} is revoked"
+        return None
+
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
 
@@ -98,8 +125,12 @@ class Enforcer:
         approver: Approver | None = None,
         approval_timeout_seconds: float = 300,
         shadow: PolicyDecisionPoint | None = None,
+        revocations: Revocations | None = None,
     ) -> None:
         self.pdp = pdp
+        """Replace to apply a new policy bundle; calls already deciding keep the old one."""
+        self.revocations = revocations if revocations is not None else Revocations()
+        """Replace to revoke or restore agents and tools; takes effect on the next call."""
         self.log = log
         self._approver = approver if approver is not None else DenyAllApprover()
         self._timeout = approval_timeout_seconds
@@ -114,24 +145,18 @@ class Enforcer:
     ) -> Enforcement:
         """``hidden`` is a capability-plane denial (code, reason) from the tool gateway.
 
-        Every decision and record uses the recordable form of ``request``.
+        Every decision and record uses the recordable form of ``request``. A revocation
+        outranks every other outcome, and it is checked again after an approval wait, so an
+        approval cannot release a call whose agent or tool was revoked meanwhile.
         """
         decision_id = f"dec_{uuid.uuid4().hex}"
-        request, problem = recordable_request(request, self.pdp.bundle.registry)
-        rejection = hidden if hidden is not None else problem
+        pdp = self.pdp
+        request, problem = recordable_request(request, pdp.bundle.registry)
+        rejection = self.revocations.denial(request) or hidden or problem
         if rejection is not None:
-            code, reason = rejection
-            decision = Decision(
-                decision_id=decision_id,
-                outcome="deny",
-                reason_code=code,
-                reasons=(reason,),
-                policy_ids=(),
-                bundle_version=self.pdp.bundle.version,
-                bundle_digest=self.pdp.bundle.digest,
-            )
+            decision = _denial(pdp, decision_id, rejection)
         else:
-            decision = self.pdp.decide(request, decision_id=decision_id)
+            decision = pdp.decide(request, decision_id=decision_id)
         if self._shadow is not None and problem is None:
             shadow = self._shadow.decide(request, decision_id=f"{decision_id}_shadow")
             await asyncio.to_thread(
@@ -153,6 +178,8 @@ class Enforcer:
                 ),
                 timeout_seconds=self._timeout,
             )
+        if approval is not None and (revoked := self.revocations.denial(request)) is not None:
+            decision = _denial(pdp, decision_id, revoked)
         final = _final(decision.outcome, approval)
         # The append fsyncs, so it runs off the event loop; the record is still durable
         # before this returns.
@@ -160,6 +187,19 @@ class Enforcer:
             self.log.append, request, decision, final_outcome=final, approval=approval
         )
         return Enforcement(decision, final, approval, record)
+
+
+def _denial(pdp: PolicyDecisionPoint, decision_id: str, rejection: tuple[str, str]) -> Decision:
+    code, reason = rejection
+    return Decision(
+        decision_id=decision_id,
+        outcome="deny",
+        reason_code=code,
+        reasons=(reason,),
+        policy_ids=(),
+        bundle_version=pdp.bundle.version,
+        bundle_digest=pdp.bundle.digest,
+    )
 
 
 def _final(outcome: Outcome, approval: ApprovalOutcome | None) -> Literal["allow", "deny"]:

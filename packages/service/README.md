@@ -117,7 +117,22 @@ limit. `stateway serve` accepts at most `max_concurrent_requests` connections an
 once (100 by default) and answers `503` beyond that. A call waiting for approval holds its
 slot until it is decided, so raise the limit if many approvals can be pending at once.
 
-## Configuration
+## Revoking agents and tools
+
+The `[revoked]` section is the kill switch. A listed agent or tool is denied with
+`revoked_agent` or `revoked_tool` before policy is evaluated, and the denial is recorded like
+any other. A call already waiting for approval is denied when the approval arrives if its
+agent or tool was revoked meanwhile.
+
+Apply a change without a restart by sending `SIGHUP` to the service, for example
+`docker kill --signal HUP <container>` or `kill -HUP <pid>`. The service re-reads its config
+file and applies three things together: `[revoked]`, the policy bundle (checked against
+`policy_bundle_digest`) and the tool catalog (checked against `catalog_digest`). The new
+catalog is checked against the upstream servers before it is used. If anything fails to load
+or verify, nothing changes and the current policy stays in force. `/ready` reports the last
+result as `policy_reload` (`true`, `false`, or `null` before the first reload). Other settings
+need a restart, and the service logs which changed settings it ignored.
+
 
 ```toml
 tenant_id = "acme"                            # the one tenant this deployment serves
@@ -145,6 +160,10 @@ docs-assistant = ["list_docs", "read_doc", "write_doc"]
 
 [approvers]
 "lead@example.com" = "Docs lead"
+
+[revoked]                                    # kill switch; SIGHUP applies changes
+agents = []
+tools = []
 
 [shipping]
 destination = "s3://audit-bucket/stateway"
