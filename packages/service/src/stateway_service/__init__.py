@@ -9,11 +9,19 @@ from .config import (
     dependencies,
     load_config,
 )
-from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier, hash_token
+from .identity import (
+    Caller,
+    IdentityMap,
+    IdentityVerifier,
+    JwtVerifier,
+    StaticTokenVerifier,
+    hash_token,
+)
 from .storage import S3ObjectStore, store_from_url
 
 __all__ = [
     "AuthConfig",
+    "Caller",
     "ConfigurationError",
     "DecisionApiRequest",
     "IdentityMap",

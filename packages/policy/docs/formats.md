@@ -10,7 +10,7 @@ Schema: [decision.schema.json](decision.schema.json). Golden fixture:
 
 One record per line, appended and fsynced before the action it governs runs. Fields:
 `sequence` (0-based, contiguous), `ts`, `request` (agent, tool, intent, declared policy inputs,
-tenant, run and call IDs), `decision` (ID, outcome, reason code, reasons, policy IDs, bundle
+the verified `on_behalf_of` user when there is one, tenant, run and call IDs), `decision` (ID, outcome, reason code, reasons, policy IDs, bundle
 version and digest, `mode` of `enforce` or `shadow`), `final_outcome` (`allow` or `deny`
 after any approval), `approval`, `prev_hash` and `hash`.
 

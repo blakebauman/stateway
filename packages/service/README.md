@@ -24,6 +24,11 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
      accepted. The token is read from `Authorization: Bearer` or from a configured header.
    - `static` mode: bearer tokens for local use. The service holds only their SHA-256 hashes,
      read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs.
+   - **Delegation:** a JWT with an RFC 8693 `act` claim means an agent is acting for a user.
+     `act.sub` is the agent subject and the token's `sub` is the user. The user is passed to
+     policy as `on_behalf_of` and recorded in the decision log. Nested `act` chains are
+     rejected. A request body can never set the user (`/v1/decisions` returns 422), and
+     delegated tokens are refused on approver routes.
 2. `[identities]` maps subjects to registered agents. `[approvers]` maps subjects to the
    people allowed to decide escalations. A subject cannot be in both, so an agent can never
    approve its own escalation. Unknown subjects get 401. A known subject on the wrong kind of

@@ -5,17 +5,34 @@ import asyncio
 import hashlib
 import hmac
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Protocol
 
 import jwt
 from jwt import PyJWKClient, PyJWKSet
 
-__all__ = ["IdentityMap", "IdentityVerifier", "JwtVerifier", "StaticTokenVerifier", "hash_token"]
+__all__ = [
+    "Caller",
+    "IdentityMap",
+    "IdentityVerifier",
+    "JwtVerifier",
+    "StaticTokenVerifier",
+    "hash_token",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class Caller:
+    """A verified caller. ``subject`` identifies the agent or approver; ``on_behalf_of`` is
+    the user an agent acts for, present only when the token carries a delegation."""
+
+    subject: str
+    on_behalf_of: str | None = None
 
 
 class IdentityVerifier(Protocol):
-    async def verify(self, headers: Mapping[str, str]) -> str | None:
-        """Return the verified subject, or None when the caller is not authenticated."""
+    async def verify(self, headers: Mapping[str, str]) -> Caller | None:
+        """Return the verified caller, or None when the caller is not authenticated."""
         ...
 
 
@@ -40,7 +57,7 @@ class StaticTokenVerifier:
     def __init__(self, token_hashes: Mapping[str, str]) -> None:
         self._hashes = tuple((digest.lower(), subject) for digest, subject in token_hashes.items())
 
-    async def verify(self, headers: Mapping[str, str]) -> str | None:
+    async def verify(self, headers: Mapping[str, str]) -> Caller | None:
         token = _bearer(headers, "authorization")
         if token is None:
             return None
@@ -49,7 +66,7 @@ class StaticTokenVerifier:
         for digest, subject in self._hashes:
             if hmac.compare_digest(presented, digest):
                 match = subject
-        return match
+        return Caller(match) if match is not None else None
 
 
 class JwtVerifier:
@@ -87,7 +104,9 @@ class JwtVerifier:
                 return key.key
         raise jwt.InvalidKeyError("Unknown signing key")
 
-    async def verify(self, headers: Mapping[str, str]) -> str | None:
+    async def verify(self, headers: Mapping[str, str]) -> Caller | None:
+        """A token with an RFC 8693 ``act`` claim is a delegation: ``act.sub`` is the agent
+        and the token subject is the user it acts for. Nested ``act`` chains are refused."""
         token = _bearer(headers, self._header)
         if token is None:
             return None
@@ -103,7 +122,17 @@ class JwtVerifier:
         except jwt.PyJWTError, ValueError:
             return None
         subject = claims.get(self._claim)
-        return subject if isinstance(subject, str) and subject else None
+        if not isinstance(subject, str) or not subject:
+            return None
+        actor = claims.get("act")
+        if actor is None:
+            return Caller(subject)
+        if not isinstance(actor, dict) or "act" in actor:
+            return None
+        agent = actor.get("sub")
+        if not isinstance(agent, str) or not agent or len(subject) > 256:
+            return None
+        return Caller(agent, on_behalf_of=subject)
 
 
 class IdentityMap:
@@ -112,5 +141,5 @@ class IdentityMap:
     def __init__(self, subjects: Mapping[str, str]) -> None:
         self._subjects = dict(subjects)
 
-    def agent_for(self, subject: str | None) -> str | None:
-        return self._subjects.get(subject) if subject is not None else None
+    def agent_for(self, caller: Caller | None) -> str | None:
+        return self._subjects.get(caller.subject) if caller is not None else None

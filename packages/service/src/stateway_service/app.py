@@ -54,6 +54,7 @@ _log = logging.getLogger(__name__)
 _PUBLIC = frozenset({"/health", "/ready"})
 _AGENT_KEY = "stateway_agent"
 _APPROVER_KEY = "stateway_approver"
+_USER_KEY = "stateway_on_behalf_of"
 _APPROVER_PATHS = ("/v1/approvals",)
 
 
@@ -122,9 +123,13 @@ class _Identity:
             await self._app(scope, receive, send)
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
-        subject = await self._verifier.verify(headers)
-        agent = self._identities.agent_for(subject)
-        approver = self._approvers.get(subject) if subject is not None else None
+        caller = await self._verifier.verify(headers)
+        agent = self._identities.agent_for(caller)
+        approver = (
+            self._approvers.get(caller.subject)
+            if caller is not None and caller.on_behalf_of is None
+            else None
+        )
         if agent is None and approver is None:
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
@@ -135,6 +140,7 @@ class _Identity:
         state = scope.setdefault("state", {})
         state[_AGENT_KEY] = agent
         state[_APPROVER_KEY] = approver
+        state[_USER_KEY] = caller.on_behalf_of if caller is not None else None
         await self._app(scope, receive, send)
 
 
@@ -144,6 +150,11 @@ def _agent(request: Any) -> str | None:
     state = getattr(request, "state", None)
     agent = getattr(state, _AGENT_KEY, None)
     return agent if isinstance(agent, str) else None
+
+
+def _user(request: Any) -> str | None:
+    user = getattr(getattr(request, "state", None), _USER_KEY, None)
+    return user if isinstance(user, str) else None
 
 
 def _header(request: Any, name: str, default: str) -> str:
@@ -202,6 +213,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             tool=params.name,
             intent=_header(ctx.request, "stateway-intent", "unspecified"),
             inputs=inputs,
+            on_behalf_of=_user(ctx.request),
             tenant_id=_header(ctx.request, "stateway-tenant", "default"),
             run_id=_header(ctx.request, "stateway-run-id", "unknown"),
             call_id=str(ctx.request_id or "unknown"),
@@ -292,7 +304,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
                 status_code=422,
             )
-        decision_request = DecisionRequest(agent_id=agent, **body.model_dump())
+        decision_request = DecisionRequest(
+            agent_id=agent, on_behalf_of=_user(request), **body.model_dump()
+        )
         try:
             enforcement = await deps.enforcer.enforce(decision_request)
         except DecisionLogError:

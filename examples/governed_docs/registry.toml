@@ -36,6 +36,7 @@ name = "update_docs"
 description = "Edit documentation under docs/. Every write needs approval."
 actions = ["list_docs", "read_doc", "write_doc"]
 approval_required = ["write_doc"]
+delegation = { users = ["*@example.com"] }
 constraints = [
   { kind = "allowed_prefixes", name = "docs-only", input = "path", prefixes = ["docs/"] },
 ]

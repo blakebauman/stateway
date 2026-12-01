@@ -17,6 +17,7 @@ from stateway_policy import (
     DecisionLog,
     DecisionLogError,
     DecisionRequest,
+    Delegation,
     DeniedPatterns,
     EngineRequest,
     EngineResult,
@@ -283,3 +284,48 @@ async def test_approvals_deny_on_timeout_and_failure() -> None:
     assert (timed_out.approved, timed_out.reason) == (False, "Approval timed out")
     assert not failed.approved and "ConnectionError" in failed.reason
     assert approved.approved
+
+
+def delegated(**changes: object) -> PolicyDecisionPoint:
+    agent = snapshot().agents[0]
+    intents = tuple(
+        intent.model_copy(update={"delegation": Delegation(users=("*@example.com",))})
+        if intent.name == "edit"
+        else intent
+        for intent in agent.intents
+    )
+    agent = agent.model_copy(update={"intents": intents})
+    return PolicyDecisionPoint(compile_bundle(snapshot(agents=(agent,), **changes)))
+
+
+@pytest.mark.parametrize(
+    ("user", "code"),
+    [(None, "forbidden"), ("dana@example.com", "approval_required"), ("eve@evil.com", "forbidden")],
+)
+def test_intent_delegation_requires_a_matching_user(user: str | None, code: str) -> None:
+    request = DecisionRequest(
+        agent_id="docs",
+        tool="write_doc",
+        intent="edit",
+        inputs={"path": "docs/a"},
+        on_behalf_of=user,
+    )
+    decision = delegated().decide(request)
+    assert decision.reason_code == code
+    if code == "forbidden":
+        assert decision.policy_ids == ("agent:docs/intent:edit/delegation",)
+    other_intent = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "docs/a"}
+    )
+    assert delegated().decide(other_intent).reason_code == "permitted"
+
+
+def test_org_delegation_applies_to_every_agent_and_action() -> None:
+    org = OrgPolicy(delegation=Delegation())
+    pdp = PolicyDecisionPoint(compile_bundle(snapshot(org=org)))
+    anonymous = DecisionRequest(
+        agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"}
+    )
+    assert pdp.decide(anonymous).policy_ids == ("org/delegation",)
+    with_user = anonymous.model_copy(update={"on_behalf_of": "anyone"})
+    assert pdp.decide(with_user).reason_code == "permitted"

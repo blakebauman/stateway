@@ -57,6 +57,9 @@ class Session(BaseModel):
     intent: str
     run_id: str = Field(default_factory=lambda: f"run_{uuid.uuid4().hex}")
     tenant_id: str = "default"
+    on_behalf_of: str | None = Field(default=None, min_length=1, max_length=256)
+    """The verified user this run acts for. The embedding application sets it from its own
+    authentication; the model cannot."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +265,7 @@ class Agent:
             agent_id=config.agent_id,
             intent=session.intent,
             tenant_id=session.tenant_id,
+            on_behalf_of=session.on_behalf_of,
             call=call,
             policy_inputs=_policy_inputs(self._tools.policy_inputs(call.name), call.arguments),
         )

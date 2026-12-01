@@ -39,6 +39,7 @@ from stateway_policy import (
     verify_segments,
 )
 from stateway_service import (
+    Caller,
     ConfigurationError,
     IdentityMap,
     JwtVerifier,
@@ -257,7 +258,12 @@ async def test_jwt_verifier_requires_signature_audience_issuer_and_expiry() -> N
         signed = jwt.encode(claims | changes, key, algorithm="RS256", headers={"kid": "k1"})
         return {"authorization": f"Bearer {signed}"}
 
-    assert await verifier.verify(token()) == "svc:docs"
+    assert await verifier.verify(token()) == Caller("svc:docs")
+    delegated = await verifier.verify(token(sub="dana@example.com", act={"sub": "svc:docs"}))
+    assert delegated == Caller("svc:docs", on_behalf_of="dana@example.com")
+    chained = token(sub="dana@example.com", act={"sub": "svc:docs", "act": {"sub": "svc:other"}})
+    assert await verifier.verify(chained) is None
+    assert await verifier.verify(token(act="svc:docs")) is None
     assert await verifier.verify(token(aud="other")) is None
     assert await verifier.verify(token(iss="https://evil.example")) is None
     assert await verifier.verify(token(exp=now - 10)) is None
@@ -538,3 +544,34 @@ async def test_service_compacts_shipped_records_on_shutdown(tmp_path: Path) -> N
     local = tmp_path / "logs" / "decisions.jsonl"
     assert [r.sequence for r in read_decisions(local)] == [3]
     assert await verify_segments(FileObjectStore(tmp_path / "primary"), log_id="node-1") == 4
+
+
+@pytest.mark.asyncio
+async def test_delegated_tokens_carry_the_user_into_decisions_only(tmp_path: Path) -> None:
+    key, keys = _keys()
+    now = int(time.time())
+
+    def bearer(**claims: object) -> dict[str, str]:
+        base = {"aud": "doris-test", "iss": "https://idp.example", "exp": now + 60}
+        signed = jwt.encode(base | claims, key, algorithm="RS256", headers={"kid": "k1"})
+        return {"authorization": f"Bearer {signed}"}
+
+    service = replace(
+        approval_deps(tmp_path, {}),
+        verifier=JwtVerifier(keys, audience="doris-test", issuer="https://idp.example"),
+        approvers={"user:lead": "lead@example.com"},
+    )
+    delegated = bearer(sub="dana@example.com", act={"sub": "svc:docs"})
+    body = {"tool": "read_doc", "intent": "edit", "inputs": {"path": "a"}}
+    async with running(service, {}) as http:
+        ok = await http.post("/v1/decisions", json=body, headers=delegated)
+        spoof = await http.post(
+            "/v1/decisions", json=body | {"on_behalf_of": "ceo@example.com"}, headers=delegated
+        )
+        listing = await http.get(
+            "/v1/approvals", headers=bearer(sub="dana@example.com", act={"sub": "user:lead"})
+        )
+    assert ok.status_code == 200 and spoof.status_code == 422
+    assert listing.status_code in (401, 403)
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.on_behalf_of == "dana@example.com"

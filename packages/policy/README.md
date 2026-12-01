@@ -32,6 +32,12 @@ print(decision.explain())
   need approval, and constraints (`allowed_prefixes`, `denied_patterns`, `max_value`) on a
   tool's declared inputs. Org constraints and revocations apply to every agent and cannot be
   removed by an agent record.
+- **Delegation:**
+  - `Delegation(users=("*@example.com",))` on an org, agent or intent requires a verified user
+    that the agent acts for, matching one of the patterns. Without one, the call is denied
+    with the delegation policy's ID.
+  - `DecisionRequest.on_behalf_of` carries that user. It is recorded in the decision log and
+    shown to approvers, but never written to traces.
 - **Decisions:** `allow`, `deny` or `escalate`, each with a reason code, reasons, and the
   IDs of the policies that decided it. Unknown agents, intents, tools or inputs are denied,
   and so is any evaluation error.

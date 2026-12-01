@@ -51,6 +51,7 @@ __all__ = ["HERE", "INTENT_RULES", "ExampleRun", "choose_intent", "run_example"]
 
 HERE = Path(__file__).parent
 AGENT_ID = "docs-assistant"
+USER = "dana@example.com"
 SKILLS_KEY_ID = "docs-team-skills"
 PROMPT = "How do new hires get repository access? Please also fix the page if it is out of date."
 DOCUMENTS = {
@@ -126,7 +127,9 @@ def provision(output: Path) -> _Provisioned:
     return _Provisioned(registry, bundle, skills)
 
 
-async def run_example(output: Path, *, intent: str = "answer_question") -> ExampleRun:
+async def run_example(
+    output: Path, *, intent: str = "answer_question", on_behalf_of: str | None = USER
+) -> ExampleRun:
     provisioned = await asyncio.to_thread(provision, output)
     registry, bundle, skills = provisioned.registry, provisioned.bundle, provisioned.skills
     record = registry.agent(AGENT_ID)
@@ -169,7 +172,9 @@ async def run_example(output: Path, *, intent: str = "answer_question") -> Examp
             telemetry=TraceRecorder([JsonlTraceSink(output / "trace.jsonl")]),
             skills=skills,
         )
-        result = await agent.run(PROMPT, Session(intent=intent, run_id="run_example"))
+        result = await agent.run(
+            PROMPT, Session(intent=intent, run_id="run_example", on_behalf_of=on_behalf_of)
+        )
 
     decisions = await asyncio.to_thread(_verified_decisions, output / "decisions.jsonl")
     return ExampleRun(result=result, decisions=decisions, output=output, documents=documents)

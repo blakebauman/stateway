@@ -14,6 +14,17 @@
           "title": "Constraints",
           "type": "array"
         },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delegation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "intents": {
           "items": {
             "$ref": "#/$defs/Intent"
@@ -125,6 +136,26 @@
         }
       ]
     },
+    "Delegation": {
+      "additionalProperties": false,
+      "description": "Require a verified user the agent acts on behalf of, optionally matching patterns\nwhere ``*`` matches any characters (for example ``*@example.com``).",
+      "properties": {
+        "users": {
+          "default": [
+            "*"
+          ],
+          "items": {
+            "maxLength": 256,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Users",
+          "type": "array"
+        }
+      },
+      "title": "Delegation",
+      "type": "object"
+    },
     "DeniedPatterns": {
       "additionalProperties": false,
       "description": "Deny when the string input matches a pattern, where ``*`` matches any characters.",
@@ -186,6 +217,17 @@
           },
           "title": "Constraints",
           "type": "array"
+        },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delegation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "description": {
           "maxLength": 500,
@@ -251,6 +293,17 @@
           "title": "Constraints",
           "type": "array"
         },
+        "delegation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Delegation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "revoked_agents": {
           "default": [],
           "items": {
@@ -294,6 +347,7 @@
           "$ref": "#/$defs/OrgPolicy",
           "default": {
             "constraints": [],
+            "delegation": null,
             "revoked_agents": [],
             "revoked_tools": []
           }

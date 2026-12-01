@@ -112,6 +112,20 @@
           "title": "Intent",
           "type": "string"
         },
+        "on_behalf_of": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Behalf Of"
+        },
         "run_id": {
           "default": "unknown",
           "title": "Run Id",

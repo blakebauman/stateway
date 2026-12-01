@@ -24,6 +24,8 @@ class DecisionRequest(BaseModel):
     tool: str
     intent: str
     inputs: dict[str, InputValue] = Field(default_factory=dict)
+    on_behalf_of: str | None = Field(default=None, min_length=1, max_length=256)
+    """The verified user the agent acts for. Set only from verified identity."""
     tenant_id: str = "default"
     run_id: str = "unknown"
     call_id: str = "unknown"
@@ -117,6 +119,8 @@ class PolicyDecisionPoint:
             "risk_tier": agent.risk_tier,
             "input": dict(request.inputs),
         }
+        if request.on_behalf_of is not None:
+            context["on_behalf_of"] = request.on_behalf_of
         engine_request = EngineRequest(agent.agent_id, request.tool, context)
         main = self._engine.evaluate(self.bundle.policies, engine_request)
         if main.errors:

@@ -14,6 +14,7 @@ from .registry import (
     AgentRecord,
     AllowedPrefixes,
     Constraint,
+    Delegation,
     DeniedPatterns,
     MaxValue,
     PolicyRegistryError,
@@ -117,6 +118,23 @@ def _constraint_condition(constraint: Constraint) -> str:
             return f"{field} > {constraint.maximum}"
 
 
+def _delegation_forbid(
+    delegation: Delegation, *, policy_id: str, principal: str, intent: str | None
+) -> str:
+    """Forbid every action unless a verified user is present and matches a pattern."""
+    scope = f"principal == Agent::{cedar_string(principal)}" if principal else "principal"
+    intent_clause = f"context.intent == {cedar_string(intent)} && " if intent else ""
+    users = " || ".join(
+        f"context.on_behalf_of like {cedar_string(pattern, pattern=True)}"
+        for pattern in delegation.users
+    )
+    return (
+        f'@id("{policy_id}")\n'
+        f"forbid({scope}, action, resource)\n"
+        f"when {{ {intent_clause}!(context has on_behalf_of && ({users})) }};"
+    )
+
+
 def _input_type(constraint: Constraint) -> str:
     return "long" if isinstance(constraint, MaxValue) else "string"
 
@@ -163,6 +181,7 @@ def _cedar_schema(tools: Mapping[str, ToolPolicySpec]) -> dict[str, object]:
                     "attributes": {
                         "intent": {"type": "String"},
                         "risk_tier": {"type": "String"},
+                        "on_behalf_of": {"type": "String", "required": False},
                         "input": {
                             "type": "Record",
                             "attributes": {
@@ -194,6 +213,15 @@ def _agent_policies(
             main.append(f'@id("{intent_id}/allow:{action}")\npermit{rule}')
             if action in intent.approval_required:
                 approvals.append(f'@id("{intent_id}/approve:{action}")\npermit{rule}')
+        if intent.delegation is not None:
+            main.append(
+                _delegation_forbid(
+                    intent.delegation,
+                    policy_id=f"{intent_id}/delegation",
+                    principal=agent.agent_id,
+                    intent=intent.name,
+                )
+            )
         for constraint in intent.constraints:
             main += _forbids(
                 constraint,
@@ -203,6 +231,15 @@ def _agent_policies(
                 principal=agent.agent_id,
                 intent=intent.name,
             )
+    if agent.delegation is not None:
+        main.append(
+            _delegation_forbid(
+                agent.delegation,
+                policy_id=f"{base}/delegation",
+                principal=agent.agent_id,
+                intent=None,
+            )
+        )
     every_action = tuple(dict.fromkeys(a for intent in agent.intents for a in intent.actions))
     for constraint in agent.constraints:
         main += _forbids(
@@ -242,6 +279,12 @@ def compile_bundle(snapshot: RegistrySnapshot) -> PolicyBundle:
             actions=every_tool,
             principal="",
             intent=None,
+        )
+    if snapshot.org.delegation is not None:
+        main.append(
+            _delegation_forbid(
+                snapshot.org.delegation, policy_id="org/delegation", principal="", intent=None
+            )
         )
     for agent_id in snapshot.org.revoked_agents:
         main.append(

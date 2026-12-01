@@ -22,5 +22,7 @@
   A model-backed decider waits for eval evidence that it beats the rules.
 - [x] Skill bundle signing: Ed25519 signatures over bundle digests, trusted keys with
   rotation, a signing CLI, and the signing key ID in traces.
-- On-behalf-of identity propagation; tenant isolation beyond per-record tenant IDs.
+- [x] On-behalf-of identity: RFC 8693 `act` delegation in central mode, `Session.on_behalf_of`
+  in process, `Delegation` policy rules, and the user in decision records but not traces.
+- Tenant isolation beyond per-record tenant IDs.
 - Confirm the maintainer and source repository of the `cedarpy` binding (ADR-0001).

@@ -37,6 +37,7 @@ class ToolCallContext:
     tenant_id: str
     call: ToolCall
     policy_inputs: Mapping[str, str | int]
+    on_behalf_of: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +99,7 @@ class PolicyGuard:
             tool=context.call.name,
             intent=context.intent,
             inputs=dict(context.policy_inputs),
+            on_behalf_of=context.on_behalf_of,
             tenant_id=context.tenant_id,
             run_id=context.run_id,
             call_id=context.call.id,

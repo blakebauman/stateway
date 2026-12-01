@@ -14,6 +14,7 @@ __all__ = [
     "AgentRecord",
     "AllowedPrefixes",
     "Constraint",
+    "Delegation",
     "DeniedPatterns",
     "Intent",
     "MaxValue",
@@ -72,6 +73,13 @@ type Constraint = Annotated[
 ]
 
 
+class Delegation(_Model):
+    """Require a verified user the agent acts on behalf of, optionally matching patterns
+    where ``*`` matches any characters (for example ``*@example.com``)."""
+
+    users: tuple[Annotated[str, Field(min_length=1, max_length=256)], ...] = ("*",)
+
+
 class ToolPolicySpec(_Model):
     """A tool's declared policy inputs: the only argument fields policy can see or record."""
 
@@ -85,6 +93,7 @@ class Intent(_Model):
     actions: tuple[Name, ...] = Field(min_length=1)
     approval_required: tuple[Name, ...] = ()
     constraints: tuple[Constraint, ...] = ()
+    delegation: Delegation | None = None
 
     @model_validator(mode="after")
     def _approvals_are_actions(self) -> Intent:
@@ -103,6 +112,7 @@ class AgentRecord(_Model):
     intents: tuple[Intent, ...] = Field(min_length=1)
     skills: tuple[Name, ...] = ()
     constraints: tuple[Constraint, ...] = ()
+    delegation: Delegation | None = None
 
     @model_validator(mode="after")
     def _unique_intents(self) -> AgentRecord:
@@ -116,6 +126,7 @@ class OrgPolicy(_Model):
     """Organization-wide constraints. They apply to every agent and cannot be removed."""
 
     constraints: tuple[Constraint, ...] = ()
+    delegation: Delegation | None = None
     revoked_agents: tuple[Name, ...] = ()
     revoked_tools: tuple[Name, ...] = ()
 

@@ -92,3 +92,12 @@ async def test_skills_are_signed_and_the_trace_names_the_signing_key(tmp_path: P
     started = next(e for e in read_jsonl(run.output / "trace.jsonl") if isinstance(e, RunStarted))
     assert started.skill_bundle_key_id == "docs-team-skills"
     assert (run.output / "skills-bundle" / "bundle-signature.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_update_intent_needs_a_delegated_user(tmp_path: Path) -> None:
+    run = await run_example(tmp_path / "out", intent="update_docs", on_behalf_of=None)
+    write = run.decisions[-1]
+    assert write.request.tool == "write_doc" and write.final_outcome == "deny"
+    assert write.decision.policy_ids == ("agent:docs-assistant/intent:update_docs/delegation",)
+    assert run.documents == DOCUMENTS

@@ -87,6 +87,7 @@ class Enforcer:
                     intent=request.intent,
                     reasons=decision.reasons,
                     inputs=request.inputs,
+                    on_behalf_of=request.on_behalf_of,
                 ),
                 timeout_seconds=self._timeout,
             )

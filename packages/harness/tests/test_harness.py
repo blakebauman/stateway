@@ -232,6 +232,7 @@ async def run(
     intent: str = "answer",
     approver: StaticApprover | None = None,
     break_log: bool = False,
+    on_behalf_of: str | None = None,
     max_turns: int = 8,
 ) -> tuple[FakeTools, MemoryTraceSink, list[str], RunResult]:
     bundle = compile_bundle(registry())
@@ -254,7 +255,8 @@ async def run(
         guard=PolicyGuard(PolicyDecisionPoint(bundle), log, approver=approver),
         telemetry=TraceRecorder([sink]),
     )
-    result = await agent.run(f"{CONTENT_MARKER} please help", Session(intent=intent, run_id="r1"))
+    session = Session(intent=intent, run_id="r1", on_behalf_of=on_behalf_of)
+    result = await agent.run(f"{CONTENT_MARKER} please help", session)
     codes = [record.verdict.reason_code for record in result.tool_calls]
     return tools, sink, codes, result
 
@@ -319,3 +321,10 @@ async def test_turn_limit_ends_the_run(tmp_path: Path) -> None:
     _, sink, _, result = await run(tmp_path, recording, max_turns=2)
     assert result.end_reason == "max_turns"
     assert sink.events[-1].type == "run_ended"
+
+
+@pytest.mark.asyncio
+async def test_session_user_reaches_the_decision_log(tmp_path: Path) -> None:
+    await run(tmp_path, calls(("read_doc", {"path": "docs/a"})), on_behalf_of="dana@example.com")
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.on_behalf_of == "dana@example.com"

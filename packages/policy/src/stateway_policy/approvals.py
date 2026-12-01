@@ -25,6 +25,7 @@ class ApprovalRequest(BaseModel):
     intent: str
     reasons: tuple[str, ...]
     inputs: dict[str, str | int] = Field(default_factory=dict)
+    on_behalf_of: str | None = None
 
 
 class ApprovalOutcome(BaseModel):

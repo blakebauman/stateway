@@ -18,7 +18,8 @@ The governed agent loop. Each turn it:
     write, the call is denied.
 - **Skills:** the system prompt lists skill names and descriptions only. The model calls the
   built-in `load_skill` tool, which also passes through the guard, to read a skill body.
-- **`Session`:** binds a run to exactly one declared intent.
+- **`Session`:** binds a run to exactly one declared intent. `on_behalf_of` names the
+  verified user the run acts for; the embedding application sets it, never the model.
 - **`open_session()`:** chooses that intent from the request with a `Decider` from
   `stateway-policy`. It returns a session only when the decider is confident enough to bind,
   and records an `intent_selected` trace event either way. The request text is not recorded.
