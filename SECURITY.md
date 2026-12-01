@@ -31,10 +31,11 @@ stateway puts a policy enforcement point in front of every agent tool call:
 
 ## Known limitations
 
-- **The calling harness chooses the intent.** Through the central service, the calling
-  harness sends the session intent in the `stateway-intent` header on each request. It is
-  checked against the agent's declared intents, but the service does not bind it to a
-  session.
+- **Without `intent_claim`, the caller chooses the intent.** Through the central service, the
+  caller sends the session intent with each request. It is checked against the agent's
+  declared intents, but a compromised agent could switch to its most permissive one. Set
+  `[auth] intent_claim` so the signed token decides the intent; a request that names another
+  intent is then denied.
 - **The local log is not a standalone trust anchor.** Someone who can rewrite the local log
   file can truncate it or forge a compaction anchor without the local chain noticing.
   Ship the log to object storage and use `stateway verify-log` to check the local log against

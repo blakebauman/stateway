@@ -25,10 +25,12 @@ __all__ = [
 @dataclass(frozen=True, slots=True)
 class Caller:
     """A verified caller. ``subject`` identifies the agent or approver; ``on_behalf_of`` is
-    the user an agent acts for, present only when the token carries a delegation."""
+    the user an agent acts for, present only when the token carries a delegation. ``intent``
+    is the session intent the token binds, present only when the verifier reads one."""
 
     subject: str
     on_behalf_of: str | None = None
+    intent: str | None = None
 
 
 class IdentityVerifier(Protocol):
@@ -87,7 +89,10 @@ class JwtVerifier:
         subject_claim: str = "sub",
         algorithms: tuple[str, ...] = ("RS256", "ES256"),
         required_claims: Mapping[str, str] | None = None,
+        intent_claim: str | None = None,
     ) -> None:
+        """With ``intent_claim``, every token must carry the session intent in that claim,
+        and the agent cannot choose another one per call."""
         if not set(algorithms) <= {"RS256", "RS384", "RS512", "ES256", "ES384", "PS256"}:
             raise ValueError("Only asymmetric JWT algorithms are allowed")
         self._keys = keys
@@ -97,6 +102,7 @@ class JwtVerifier:
         self._claim = subject_claim
         self._algorithms = list(algorithms)
         self._required = dict(required_claims or {})
+        self._intent_claim = intent_claim
         self._fetch_lock = asyncio.Lock()
         self._failed_at: float | None = None
         self._backoff_seconds = 30.0
@@ -137,7 +143,7 @@ class JwtVerifier:
                 algorithms=self._algorithms,
                 audience=self._audience,
                 issuer=self._issuer,
-                options={"require": ["exp", "iss", "aud", self._claim, *self._required]},
+                options={"require": ["exp", "iss", "aud", self._claim, *self._bound_claims]},
             )
         except jwt.PyJWTError, ValueError:
             return None
@@ -146,15 +152,27 @@ class JwtVerifier:
         subject = claims.get(self._claim)
         if not isinstance(subject, str) or not subject:
             return None
+        intent: str | None = None
+        if self._intent_claim is not None:
+            intent = claims.get(self._intent_claim)
+            if not isinstance(intent, str) or not 1 <= len(intent) <= 128:
+                return None
         actor = claims.get("act")
         if actor is None:
-            return Caller(subject)
+            return Caller(subject, intent=intent)
         if not isinstance(actor, dict) or "act" in actor:
             return None
         agent = actor.get("sub")
         if not isinstance(agent, str) or not agent or len(subject) > 256:
             return None
-        return Caller(agent, on_behalf_of=subject)
+        return Caller(agent, on_behalf_of=subject, intent=intent)
+
+    @property
+    def _bound_claims(self) -> list[str]:
+        names = list(self._required)
+        if self._intent_claim is not None:
+            names.append(self._intent_claim)
+        return names
 
 
 class IdentityMap:

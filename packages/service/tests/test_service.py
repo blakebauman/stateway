@@ -1021,3 +1021,59 @@ def test_static_tokens_warn_that_they_are_for_local_use(
     with caplog.at_level(logging.WARNING, logger="stateway_service.config"):
         dependencies(load_config(path), env).enforcer.log.close()
     assert "static" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_token_bound_intent_cannot_be_switched_per_call(tmp_path: Path) -> None:
+    """Regression for SR-8: the caller chose its intent on every call."""
+    key, keys = _keys()
+    now = int(time.time())
+
+    def bearer(**claims: object) -> dict[str, str]:
+        base = {"aud": "doris-test", "iss": "https://idp.example", "exp": now + 60}
+        signed = jwt.encode(base | claims, key, algorithm="RS256", headers={"kid": "k1"})
+        return {"authorization": f"Bearer {signed}"}
+
+    verifier = JwtVerifier(
+        keys, audience="doris-test", issuer="https://idp.example", intent_claim="stateway_intent"
+    )
+    service = replace(await deps(tmp_path, {"a.md": "A"}, MemoryTraceSink()), verifier=verifier)
+    answer = bearer(sub="svc:docs", stateway_intent="answer")
+    read = {"tool": "read_doc", "inputs": {"path": "a"}}
+    async with running(service, answer) as http:
+        implied = await http.post("/v1/decisions", json=read)
+        repeated = await http.post("/v1/decisions", json=read | {"intent": "answer"})
+        switched = await http.post("/v1/decisions", json=read | {"intent": "edit"})
+        unbound = await http.post("/v1/decisions", json=read, headers=bearer(sub="svc:docs"))
+        async with mcp_session(http) as session:
+            plain = await session.call_tool("read_doc", {"path": "a.md"})
+        http.headers["stateway-intent"] = "edit"
+        async with mcp_session(http) as session:
+            header_switch = await session.call_tool("read_doc", {"path": "a.md"})
+    assert implied.json()["final_outcome"] == "allow"
+    assert repeated.json()["final_outcome"] == "allow"
+    assert switched.json()["decision"]["reason_code"] == "intent_mismatch"
+    assert unbound.status_code == 401, "a token without the intent claim is not valid"
+    assert not plain.is_error
+    assert header_switch.is_error
+    records = list(read_decisions(tmp_path / "decisions.jsonl"))
+    assert [r.decision.reason_code for r in records] == [
+        "permitted",
+        "permitted",
+        "intent_mismatch",
+        "permitted",
+        "intent_mismatch",
+    ]
+    assert {r.request.intent for r in records} == {"answer"}
+
+
+@pytest.mark.asyncio
+async def test_without_a_bound_intent_the_request_must_name_one(tmp_path: Path) -> None:
+    headers = {"authorization": f"Bearer {TOKEN}"}
+    async with running(await deps(tmp_path, {}, MemoryTraceSink()), headers) as http:
+        missing = await http.post(
+            "/v1/decisions", json={"tool": "read_doc", "inputs": {"path": "a"}}
+        )
+    assert missing.status_code == 422 and missing.json()["fields"] == [["intent"]]
+    with pytest.raises(ValidationError, match="intent_claim"):
+        AuthConfig(mode="static", intent_claim="stateway_intent")

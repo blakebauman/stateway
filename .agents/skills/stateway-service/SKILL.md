@@ -17,7 +17,10 @@ Identity is checked by the `_Identity` middleware in `app.py` on every route exc
 header or body. Approvers may only use `/v1/approvals`, and agents may not. `JwtVerifier` in
 `identity.py` requires `exp`, `iss`, `aud` and the subject claim, treats an `act` claim as
 delegation (`act.sub` is the agent, the token subject is the user), and refuses nested `act`
-chains. A delegated token can never act as an approver.
+chains. A delegated token can never act as an approver. With `auth.intent_claim`, the
+verifier also requires that claim and `_intent` in `app.py` makes it the session intent; a
+request naming another intent is denied as `intent_mismatch` through `hidden`, so it is still
+recorded.
 
 Each deployment serves exactly one tenant. `tenant_id` is fixed in configuration, a
 `stateway-tenant` header that disagrees gets `403 wrong_tenant`, `auth.tenant_claim` can bind

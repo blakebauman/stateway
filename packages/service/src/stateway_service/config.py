@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from jwt import PyJWKClient
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from stateway_gateway import ToolCatalog
 from stateway_policy import (
     ApprovalQueue,
@@ -76,8 +76,17 @@ class AuthConfig(BaseModel):
     subject_claim: str = "sub"
     tenant_claim: str | None = None
     """When set, a token is valid only if this claim equals the deployment's tenant ID."""
+    intent_claim: str | None = None
+    """When set, the session intent comes from this token claim, and a request that names a
+    different intent is denied. Requires ``mode = "jwt"``."""
     # The name of the environment variable that holds token hashes, not a secret.
     token_hashes_env: str = "STATEWAY_SERVICE_TOKEN_HASHES"  # noqa: S105
+
+    @model_validator(mode="after")
+    def _intent_needs_jwt(self) -> AuthConfig:
+        if self.intent_claim is not None and self.mode != "jwt":
+            raise ValueError('intent_claim needs mode = "jwt": static tokens carry no claims')
+        return self
 
 
 class ShippingConfig(BaseModel):
@@ -184,6 +193,7 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
         header=auth.header,
         subject_claim=auth.subject_claim,
         required_claims={auth.tenant_claim: tenant_id} if auth.tenant_claim else None,
+        intent_claim=auth.intent_claim,
     )
 
 

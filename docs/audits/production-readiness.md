@@ -3,21 +3,22 @@
 ## 1. Verdict
 
 **SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1 to SR-7 and SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5, SR-6,
-SR-7, SR-12, SR-13 and SR-14 were fixed afterwards. Two findings remain open, both Medium, and
-none qualifies under the freeze. SR-8 is documented as a known limitation in `SECURITY.md`.
+audit, SR-1 to SR-8 and SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5 to
+SR-8 and SR-12 to SR-14 were fixed afterwards. One finding remains open, SR-9 (Medium), and it
+doesn't qualify under the freeze.
 
 ## 2. Remaining risks
 
-Two findings remain open:
+One finding remains open: the `cedarpy` binding's provenance is unconfirmed (SR-9).
 
-1. In central mode the caller picks the intent on every call (SR-8; documented in
-   `SECURITY.md`).
-2. The `cedarpy` binding's provenance is unconfirmed (SR-9).
+Two fixes depend on how a deployment is configured:
 
-Shipped segments are write-once from the service's side (SR-7), but anyone else with write
-access to the bucket can still replace them. `SECURITY.md` and the service README require a
-write-once retention lock on production buckets.
+- Binding the intent to the session (SR-8) needs `[auth] intent_claim`, which needs JWT auth.
+  Without it, the caller still names the intent on each request, as `SECURITY.md` describes.
+
+- Shipped segments are write-once from the service's side (SR-7), but anyone else with write
+  access to the bucket can still replace them. `SECURITY.md` and the service README require a
+  write-once retention lock on production buckets.
 
 ## 3. Scope and verification
 
@@ -60,7 +61,7 @@ Not checked:
 | Segment shipping, replica, storage-only and cross verification | Complete | `shipping.py`; `test_shipping.py`, `test_compaction.py::test_cross_verify_catches_forged_anchors_and_truncation` | SR-6, SR-7 |
 | Shadow mode and replay | Complete | `enforcement.py`, `replay.py:42`; `test_policy.py::test_replay_reports_outcome_changes` | — |
 | Escalation with a durable approval queue | Complete | `approval_queue.py`; `test_approval_queue.py`, `test_service.py::test_escalated_call_waits_for_a_human_approval` | — |
-| Typed intent selection with confidence bands | Complete (in process) | `intents.py`; `test_intents.py` | SR-8 (central mode) |
+| Typed intent selection with confidence bands | Complete (in process) | `intents.py`; `test_intents.py` | In central mode, binding needs `intent_claim` (SR-8) |
 | MCP gateway: disabled by default, description approval, allowlists, re-discovery | Complete | `catalog.py`, `gateway.py:113`, `app.py` `_discover`; `test_gateway.py`, `test_service.py::test_hidden_tools_leak_no_schema_and_invalid_calls_are_recorded` | — |
 | Skill loading, promotion, pinned and signed bundles, key rotation | Complete | `bundle.py`, `signing.py`; `test_signing.py`, `test_skills.py` | — |
 | Evals: golden cases, trajectory grading, ablation | Complete | `runner.py`, `trajectory.py`; `test_evals.py` | — |
@@ -87,7 +88,7 @@ and the service logs a warning when it is (SR-13).
 | SR-5 | Operations | Medium | `packages/policy/src/stateway_policy/enforcement.py` (`Revocations`); `packages/service/src/stateway_service/config.py` (`_reloader`), `app.py` (`_reload`) | Revoking an agent or tool needed a registry edit, a bundle rebuild, a new pinned digest and a restart. | Done: `[revoked]` agents and tools are denied before policy and again after an approval wait. `SIGHUP` re-reads the config and swaps in the revocations, the digest-checked bundle and the catalog together; a failed reload changes nothing, and `/ready` reports `policy_reload`. | Local: `test_policy.py::test_revocations_deny_first_and_after_an_approval_wait`, `test_service.py::test_sighup_applies_revocations_without_a_restart` | **Fixed** | N |
 | SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py` (`verify-log`, `verify-segments`) | Operators could verify the log only by writing Python against `verify_segments` and `cross_verify`. | Done: `stateway verify-log --config` checks the local chain and cross-checks it against every shipped copy; `stateway verify-segments` checks a shipped copy from storage alone. Both print JSON, exit 0, 1 or 2, take no lock, and ignore a last line still being written. | Local: `test_service.py::test_operators_verify_the_log_from_the_command_line` | **Fixed** | N |
 | SR-7 | Audit integrity | Medium | `packages/policy/src/stateway_policy/shipping.py` (`ObjectStore.put_new`, `_ship_once`); `packages/service/src/stateway_service/storage.py` (`S3ObjectStore.put_new`) | The shipper overwrote segment objects, so a replaced segment couldn't be told apart from a re-upload. | Done: segments are write-once. S3 uploads use `If-None-Match: *` and files are published with `os.link`, so an existing key is never replaced. An identical existing object counts as shipped; a different one stops shipping with an error. Production buckets need a write-once retention lock against other writers, as `SECURITY.md` and the service README say. | Local: `test_shipping.py::test_segments_are_write_once`, `test_service.py::test_s3_store_puts_gets_and_lists_with_stubbed_api`; behavior against real S3 or R2 is Unverified | **Fixed** (residual risk documented) | N |
-| SR-8 | Policy | Medium | `app.py:12`, `:245` | In central mode the caller picks the intent on every call through `stateway-intent`, so intent binding and the confidence bands are enforced only on the client. | Bind the intent per run on the server, for example from a token claim, or document this as a trust assumption in the service README. | Local (code) | Open; documented as a known limitation in `SECURITY.md` | N |
+| SR-8 | Policy | Medium | `packages/service/src/stateway_service/identity.py` (`JwtVerifier`), `app.py` (`_intent`), `config.py` (`AuthConfig.intent_claim`) | In central mode the caller picked the intent on every call through `stateway-intent`, so intent binding was enforced only on the client. | Done: with `[auth] intent_claim`, the intent comes from the verified JWT, a token without the claim is rejected, and a request naming another intent is denied as `intent_mismatch` and recorded. It needs JWT auth and is off by default; without it the caller still names the intent, as `SECURITY.md` says. | Local: `test_service.py::test_a_token_bound_intent_cannot_be_switched_per_call`, `test_without_a_bound_intent_the_request_must_name_one` | **Fixed** (needs `intent_claim`) | N |
 | SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml:11`; `ROADMAP.md` | The maintainer and source of `cedarpy` are still unconfirmed (ADR-0001). | Confirm provenance, or build a stateway-owned binding over the upstream Cedar Rust crate. | Unverified | Open | N |
 | SR-10 | Approvals | Low | `packages/policy/src/stateway_policy/approval_queue.py:205-209` | An approval landing as the wait was cancelled left the queue and the decision log disagreeing. | Done: when the row was already decided at the deadline, the stored decision is returned. | Local: `test_approval_queue.py` | **Fixed** in `8576e17` | N |
 | SR-11 | Supply chain | Low | `packages/skills/src/stateway_skills/bundle.py:32`, `:40-48` | Manifest skill names and file paths weren't validated. | Done: names match the skill name pattern, and empty, `.` and `..` path segments are rejected. | Local: `test_skills.py::test_bundle_manifest_rejects_paths_outside_the_skill` | **Fixed** in `8576e17` | N |
