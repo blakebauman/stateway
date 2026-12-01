@@ -94,6 +94,10 @@ class ServiceConfig(BaseModel):
     catalog_digest: str | None = None
     """When set, the catalog file must hash to this ``sha256:`` digest."""
     discovery_interval_seconds: float | None = Field(default=300, gt=0)
+    max_request_bytes: int = Field(default=64 * 1024, ge=1024, le=16 * 1024 * 1024)
+    """Largest request body accepted on any route, including ``/mcp``."""
+    max_concurrent_requests: int = Field(default=100, ge=1, le=10_000)
+    """Connections and requests served at once; more get 503. Waiting approvals count."""
     decision_log: Path
     trace_log: Path | None = None
     host: str = "127.0.0.1"
@@ -184,6 +188,7 @@ def dependencies(
         ),
         catalog=catalog,
         discovery_interval_seconds=config.discovery_interval_seconds,
+        max_request_bytes=config.max_request_bytes,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         upstreams=dict(config.servers),
         verifier=verifier,

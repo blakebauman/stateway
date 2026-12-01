@@ -24,6 +24,12 @@ Each deployment serves exactly one tenant. `tenant_id` is fixed in configuration
 tokens to the tenant, and shipped segments go under `<prefix>/<tenant_id>`. Requests can never
 choose a tenant.
 
+`_BodyLimit` in `app.py` is the outermost middleware and caps every request body, `/mcp`
+included, at `max_request_bytes`. It signals an oversized streamed body with a
+`BaseException`, so handlers that catch `Exception` (the MCP transport does) can't turn it
+into a 500. `stateway serve` passes `max_concurrent_requests` to uvicorn as
+`limit_concurrency`.
+
 `/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
 shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
 every shipper and compacts shipped records. The optional replica is off unless

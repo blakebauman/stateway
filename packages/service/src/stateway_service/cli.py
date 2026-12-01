@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
         port=args.port or config.port,
         proxy_headers=False,
         server_header=False,
+        limit_concurrency=config.max_concurrent_requests,
         log_level="info",
     )
     return 0
