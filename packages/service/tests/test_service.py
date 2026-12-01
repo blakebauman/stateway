@@ -22,7 +22,7 @@ import uvicorn
 from botocore.exceptions import ClientError
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWKSet
 from mcp.client.session import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -1077,3 +1077,53 @@ async def test_without_a_bound_intent_the_request_must_name_one(tmp_path: Path) 
     assert missing.status_code == 422 and missing.json()["fields"] == [["intent"]]
     with pytest.raises(ValidationError, match="intent_claim"):
         AuthConfig(mode="static", intent_claim="stateway_intent")
+
+
+@pytest.mark.asyncio
+async def test_identity_aware_proxy_tokens_verify_through_configuration(tmp_path: Path) -> None:
+    """GKE behind IAP: an ES256 assertion in x-goog-iap-jwt-assertion, identified by email."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
+    keys = PyJWKSet.from_dict({"keys": [public | {"kid": "iap-1", "alg": "ES256"}]})
+    audience = "/projects/123456/global/backendServices/7890"
+    agent = "docs-agent@example-project.iam.gserviceaccount.com"
+    now = int(time.time())
+
+    def assertion(**claims: object) -> dict[str, str]:
+        base = {
+            "iss": "https://cloud.google.com/iap",
+            "aud": audience,
+            "sub": "accounts.google.com:1234",
+            "email": agent,
+            "iat": now,
+            "exp": now + 600,
+        }
+        signed = jwt.encode(base | claims, key, algorithm="ES256", headers={"kid": "iap-1"})
+        return {"x-goog-iap-jwt-assertion": signed}
+
+    verifier = JwtVerifier(
+        keys,
+        audience=audience,
+        issuer="https://cloud.google.com/iap",
+        header="x-goog-iap-jwt-assertion",
+        subject_claim="email",
+    )
+    service = replace(
+        await deps(tmp_path, {}, MemoryTraceSink()),
+        verifier=verifier,
+        identities=IdentityMap({agent: "docs"}),
+    )
+    body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+    async with running(service, {}) as http:
+        allowed = await http.post("/v1/decisions", json=body, headers=assertion())
+        elsewhere = assertion(aud="/projects/1/global/backendServices/2")
+        other_backend = await http.post("/v1/decisions", json=body, headers=elsewhere)
+        bearer = assertion()["x-goog-iap-jwt-assertion"]
+        wrong_header = await http.post(
+            "/v1/decisions", json=body, headers={"authorization": f"Bearer {bearer}"}
+        )
+    assert allowed.json()["final_outcome"] == "allow"
+    assert other_backend.status_code == 401, "an assertion for another backend is rejected"
+    assert wrong_header.status_code == 401, "only the IAP header is read"
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.agent_id == "docs"

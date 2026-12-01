@@ -45,7 +45,7 @@ from stateway_skills import (
 )
 from stateway_telemetry import JsonlTraceSink, TraceRecorder
 
-from .docs_server import build_docs_server
+from .docs_server import SAMPLE_DOCUMENTS, build_docs_server
 
 __all__ = ["HERE", "INTENT_RULES", "ExampleRun", "choose_intent", "run_example"]
 
@@ -54,10 +54,7 @@ AGENT_ID = "docs-assistant"
 USER = "dana@example.com"
 SKILLS_KEY_ID = "docs-team-skills"
 PROMPT = "How do new hires get repository access? Please also fix the page if it is out of date."
-DOCUMENTS = {
-    "docs/onboarding.md": "New hires request repository access in their first week.",
-    "docs/oncall.md": "The on-call rotation changes every Monday.",
-}
+DOCUMENTS = SAMPLE_DOCUMENTS
 
 
 INTENT_RULES = RuleDecider(

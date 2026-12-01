@@ -2,7 +2,12 @@
 
 from mcp.server.mcpserver import MCPServer
 
-__all__ = ["build_docs_server"]
+__all__ = ["SAMPLE_DOCUMENTS", "build_docs_server"]
+
+SAMPLE_DOCUMENTS = {
+    "docs/onboarding.md": "New hires request repository access in their first week.",
+    "docs/oncall.md": "The on-call rotation changes every Monday.",
+}
 
 
 def build_docs_server(documents: dict[str, str]) -> MCPServer:
