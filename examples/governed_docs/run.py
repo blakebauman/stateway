@@ -15,15 +15,19 @@ from doris_harness import (
     Recording,
     RunResult,
     Session,
+    SessionOpening,
     SkillToolSource,
+    open_session,
 )
 from doris_policy import (
     DecisionLog,
     DecisionRecord,
     DenyAllApprover,
+    IntentRule,
     PolicyBundle,
     PolicyDecisionPoint,
     RegistrySnapshot,
+    RuleDecider,
     compile_bundle,
     load_registry,
     read_decisions,
@@ -35,7 +39,7 @@ from doris_telemetry import JsonlTraceSink, TraceRecorder
 
 from .docs_server import build_docs_server
 
-__all__ = ["HERE", "ExampleRun", "run_example"]
+__all__ = ["HERE", "INTENT_RULES", "ExampleRun", "choose_intent", "run_example"]
 
 HERE = Path(__file__).parent
 AGENT_ID = "docs-assistant"
@@ -44,6 +48,29 @@ DOCUMENTS = {
     "docs/onboarding.md": "New hires request repository access in their first week.",
     "docs/oncall.md": "The on-call rotation changes every Monday.",
 }
+
+
+INTENT_RULES = RuleDecider(
+    [
+        IntentRule(intent="answer_question", patterns=(r"\b(how|what|why|where)\b", r"\?")),
+        IntentRule(intent="update_docs", patterns=(r"\b(fix|update|edit|change)\b",)),
+    ]
+)
+
+
+def _registry_and_output(output: Path) -> RegistrySnapshot:
+    output.mkdir(parents=True, exist_ok=True)
+    return load_registry(HERE / "registry.toml")
+
+
+async def choose_intent(request: str, output: Path) -> SessionOpening:
+    """Pick the session intent from the request with the example's rule decider."""
+    registry = await asyncio.to_thread(_registry_and_output, output)
+    record = registry.agent(AGENT_ID)
+    if record is None:
+        raise RuntimeError("The example registry has no docs-assistant")
+    telemetry = TraceRecorder([JsonlTraceSink(output / "trace.jsonl")])
+    return await open_session(record, request, INTENT_RULES, telemetry=telemetry)
 
 
 @dataclass(frozen=True, slots=True)

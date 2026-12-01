@@ -12,7 +12,8 @@
   a decision API, with `/health` and `/ready` (ADR-0002, ADR-0008).
 - Deployment adapters: a durable approver backed by a workflow engine, an object-store
   shipper for decision-log segments, and an optional second sink for decision logs.
-- Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).
+- [x] Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).
+  A model-backed decider waits for eval evidence that it beats the rules.
 - Skill bundle signing; on-behalf-of identity propagation; tenant isolation beyond
   per-record tenant IDs.
 - Confirm the maintainer and source repository of the `cedarpy` binding (ADR-0001).

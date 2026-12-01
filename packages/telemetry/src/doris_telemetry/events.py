@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 __all__ = [
     "TRACE_SCHEMA",
+    "IntentSelected",
     "ModelCallTraced",
     "RunEnded",
     "RunStarted",
@@ -47,6 +48,17 @@ class RunStarted(_Event):
     intent: Identifier
     policy_bundle_digest: Identifier
     skill_bundle_digest: Identifier | None = None
+
+
+class IntentSelected(_Event):
+    """How the session intent was chosen. The request text itself is never recorded."""
+
+    type: Literal["intent_selected"] = "intent_selected"
+    agent_id: Identifier
+    outcome: Literal["bind", "escalate", "refuse"]
+    intent: Identifier | None = None
+    probability: float = Field(ge=0, le=1)
+    decider_version: Identifier
 
 
 class ModelCallTraced(_Event):
@@ -92,7 +104,7 @@ class RunEnded(_Event):
 
 
 type TraceEvent = Annotated[
-    RunStarted | ModelCallTraced | SkillLoaded | ToolCallTraced | RunEnded,
+    IntentSelected | RunStarted | ModelCallTraced | SkillLoaded | ToolCallTraced | RunEnded,
     Field(discriminator="type"),
 ]
 

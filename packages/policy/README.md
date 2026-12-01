@@ -39,6 +39,14 @@ print(decision.explain())
   `verify_decision_log()` detects edits, deletions and reordering.
 - **Approvals:** `request_approval()` denies on timeout or approver failure.
   `DenyAllApprover` is the default.
+- **Intent selection:**
+  - `select_intent(agent, request, decider, bands)` asks a typed `Decider` to choose among
+    the agent's declared intents only.
+  - `RuleDecider` is deterministic: pattern matches become probabilities, and its version is
+    a digest of its rules.
+  - `IntentBands` maps the probability to `bind`, `escalate` or `refuse`. A tie at the top
+    always escalates.
+  - The decider's answer never enters a policy decision (ADR-0006).
 - **Shadow and replay:** decide with a second `PolicyDecisionPoint(mode="shadow")`, or
   `replay(read_decisions(path), candidate)` to see which recorded decisions would change.
 

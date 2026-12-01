@@ -13,7 +13,7 @@ from doris_policy import (
 )
 from doris_telemetry import ToolCallTraced, read_jsonl
 
-from examples.governed_docs.run import DOCUMENTS, HERE, PROMPT, run_example
+from examples.governed_docs.run import DOCUMENTS, HERE, PROMPT, choose_intent, run_example
 
 
 @pytest.mark.asyncio
@@ -72,3 +72,15 @@ async def test_replay_shows_what_a_candidate_policy_would_change(tmp_path: Path)
     )
     assert report.total == 3 and report.newly_allowed == 1
     assert report.changes[0].tool == "write_doc"
+
+
+@pytest.mark.asyncio
+async def test_mixed_request_escalates_intent_selection_without_recording_it(
+    tmp_path: Path,
+) -> None:
+    opening = await choose_intent(PROMPT, tmp_path)
+    assert opening.selection.outcome == "escalate" and opening.session is None
+    clear = await choose_intent("How do new hires get repository access?", tmp_path)
+    assert clear.session is not None and clear.session.intent == "answer_question"
+    trace = (tmp_path / "trace.jsonl").read_text()
+    assert '"outcome":"escalate"' in trace and PROMPT not in trace and "new hires" not in trace

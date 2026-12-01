@@ -23,6 +23,15 @@ The example runs one agent with two skills against one MCP server, using a recor
   write_doc   deny  deny (out_of_intent): 'write_doc' is outside intent 'answer_question', which allows list_docs, read_doc
 ```
 
+Add `--select-intent` to choose the session intent from the request instead. The example's
+request both asks a question and asks for a fix, so the rule-based decider escalates rather
+than guessing:
+
+```text
+Intent selection: escalate answer_question (answer_question=0.67, update_docs=0.33; rules:sha256:...)
+No intent bound: confirm the intent with the user before running the agent.
+```
+
 The output directory contains:
 
 | File | What it shows |

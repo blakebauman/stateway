@@ -27,6 +27,7 @@ from .providers import (
     RecordingMismatch,
     complete,
 )
+from .sessions import SessionOpening, open_session
 from .tools import SKILL_TOOL_NAME, GatewayToolSource, SkillToolSource, ToolSource
 
 __all__ = [
@@ -53,6 +54,7 @@ __all__ = [
     "ResponseEnd",
     "RunResult",
     "Session",
+    "SessionOpening",
     "SkillToolSource",
     "SystemMessage",
     "TextDelta",
@@ -67,6 +69,7 @@ __all__ = [
     "UserMessage",
     "VisibilityCheck",
     "complete",
+    "open_session",
     "render",
     "system_prompt",
 ]

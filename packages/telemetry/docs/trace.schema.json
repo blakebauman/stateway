@@ -5,6 +5,77 @@
       "minLength": 1,
       "type": "string"
     },
+    "IntentSelected": {
+      "additionalProperties": false,
+      "description": "How the session intent was chosen. The request text itself is never recorded.",
+      "properties": {
+        "agent_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "decider_version": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "intent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Identifier"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "outcome": {
+          "enum": [
+            "bind",
+            "escalate",
+            "refuse"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "probability": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Probability",
+          "type": "number"
+        },
+        "run_id": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "schema": {
+          "const": "doris.trace.v1",
+          "default": "doris.trace.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "tenant_id": {
+          "$ref": "#/$defs/Identifier",
+          "default": "default"
+        },
+        "ts": {
+          "format": "date-time",
+          "title": "Ts",
+          "type": "string"
+        },
+        "type": {
+          "const": "intent_selected",
+          "default": "intent_selected",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "agent_id",
+        "outcome",
+        "probability",
+        "decider_version"
+      ],
+      "title": "IntentSelected",
+      "type": "object"
+    },
     "ModelCallTraced": {
       "additionalProperties": false,
       "properties": {
@@ -366,6 +437,7 @@
   },
   "discriminator": {
     "mapping": {
+      "intent_selected": "#/$defs/IntentSelected",
       "model_call": "#/$defs/ModelCallTraced",
       "run_ended": "#/$defs/RunEnded",
       "run_started": "#/$defs/RunStarted",
@@ -375,6 +447,9 @@
     "propertyName": "type"
   },
   "oneOf": [
+    {
+      "$ref": "#/$defs/IntentSelected"
+    },
     {
       "$ref": "#/$defs/RunStarted"
     },

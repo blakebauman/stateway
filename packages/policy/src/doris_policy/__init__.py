@@ -25,6 +25,15 @@ from .decision_log import (
     read_decisions,
     verify_decision_log,
 )
+from .intents import (
+    Choice,
+    Decider,
+    IntentBands,
+    IntentRule,
+    IntentSelection,
+    RuleDecider,
+    select_intent,
+)
 from .loading import load_bundle, load_registry, save_bundle
 from .pdp import Decision, DecisionRequest, Outcome, PolicyDecisionPoint
 from .registry import (
@@ -51,7 +60,9 @@ __all__ = [
     "ApprovalRequest",
     "Approver",
     "CedarEngine",
+    "Choice",
     "Constraint",
+    "Decider",
     "Decision",
     "DecisionLog",
     "DecisionLogError",
@@ -62,6 +73,9 @@ __all__ = [
     "EngineRequest",
     "EngineResult",
     "Intent",
+    "IntentBands",
+    "IntentRule",
+    "IntentSelection",
     "MaxValue",
     "OrgPolicy",
     "Outcome",
@@ -72,6 +86,7 @@ __all__ = [
     "RegistrySnapshot",
     "ReplayChange",
     "ReplayReport",
+    "RuleDecider",
     "StaticApprover",
     "ToolPolicySpec",
     "cedar_string",
@@ -82,5 +97,6 @@ __all__ = [
     "replay",
     "request_approval",
     "save_bundle",
+    "select_intent",
     "verify_decision_log",
 ]

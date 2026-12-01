@@ -7,6 +7,7 @@ Every event has `schema`, `type`, `ts` (UTC), `run_id` and `tenant_id`. Event ty
 
 | `type` | Adds |
 |---|---|
+| `intent_selected` | agent ID, outcome (`bind`, `escalate`, `refuse`), the intent when one was chosen, its probability, and the decider version. The request text is not recorded. |
 | `run_started` | agent ID and version, model, session intent, policy bundle digest, skill bundle digest |
 | `model_call` | turn, model, input and output tokens, duration, finish reason |
 | `skill_loaded` | turn, skill name, version and digest |
@@ -18,4 +19,6 @@ unknown fields, so adding content requires a new schema version. A `tool_call` e
 denial through `reason_code` and `policy_ids`; the full reasons are in the decision log under
 the same `decision_id`.
 
-Compatibility: new optional fields keep `v1`. Removing or retyping a field requires `v2`.
+Compatibility: new optional fields and new event types keep `v1`, so readers should skip
+event types they do not know. Removing or retyping a field requires `v2`. `intent_selected`
+was added in this way.

@@ -3,6 +3,7 @@
 from . import attributes
 from .events import (
     TRACE_SCHEMA,
+    IntentSelected,
     ModelCallTraced,
     RunEnded,
     RunStarted,
@@ -22,6 +23,7 @@ from .recorder import (
 
 __all__ = [
     "TRACE_SCHEMA",
+    "IntentSelected",
     "JsonlTraceSink",
     "MemoryTraceSink",
     "ModelCallTraced",
