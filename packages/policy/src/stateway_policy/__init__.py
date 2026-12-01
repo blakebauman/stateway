@@ -30,7 +30,13 @@ from .decision_log import (
     verify_decision_lines,
     verify_decision_log,
 )
-from .enforcement import Enforcement, Enforcer, recordable_identifier, recordable_request
+from .enforcement import (
+    Enforcement,
+    Enforcer,
+    Revocations,
+    recordable_identifier,
+    recordable_request,
+)
 from .intents import (
     Choice,
     Decider,
@@ -114,6 +120,7 @@ __all__ = [
     "RegistrySnapshot",
     "ReplayChange",
     "ReplayReport",
+    "Revocations",
     "RuleDecider",
     "SegmentShipper",
     "ShipperStatus",

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 import jsonschema
@@ -32,6 +33,7 @@ from stateway_policy import (
     PolicyDecisionPoint,
     PolicyRegistryError,
     RegistrySnapshot,
+    Revocations,
     StaticApprover,
     ToolPolicySpec,
     compile_bundle,
@@ -528,3 +530,37 @@ async def test_enforcer_appends_off_the_event_loop(tmp_path: Path) -> None:
     result = await enforcer.enforce(request)
     assert result.allowed and result.record.sequence == 0
     assert threads and threading.main_thread().name not in threads
+
+
+@pytest.mark.asyncio
+async def test_revocations_deny_first_and_after_an_approval_wait(tmp_path: Path) -> None:
+    """Regression for SR-5: the kill switch applies at once, even to a call awaiting approval."""
+    pdp = PolicyDecisionPoint(compile_bundle(snapshot()))
+
+    class RevokeWhileWaiting:
+        async def request(self, request: ApprovalRequest) -> ApprovalOutcome:
+            enforcer.revocations = Revocations(agents=frozenset({"docs"}))
+            return ApprovalOutcome(
+                approved=True, approver="lead", reason="ok", decided_at=datetime.now(UTC)
+            )
+
+    enforcer = Enforcer(
+        pdp, DecisionLog(tmp_path / "decisions.jsonl"), approver=RevokeWhileWaiting()
+    )
+    read = DecisionRequest(agent_id="docs", tool="read_doc", intent="answer", inputs={"path": "a"})
+    write = DecisionRequest(
+        agent_id="docs", tool="write_doc", intent="edit", inputs={"path": "docs/a"}
+    )
+    tools_revoked = Enforcer(
+        pdp,
+        DecisionLog(tmp_path / "other.jsonl"),
+        revocations=Revocations(tools=frozenset({"read_doc"})),
+    )
+    assert (await tools_revoked.enforce(read)).decision.reason_code == "revoked_tool"
+    waited = await enforcer.enforce(write)
+    assert waited.approval is not None and waited.approval.approved
+    assert not waited.allowed and waited.decision.reason_code == "revoked_agent"
+    assert waited.record.final_outcome == "deny"
+    assert (await enforcer.enforce(read)).decision.reason_code == "revoked_agent"
+    enforcer.revocations = Revocations()
+    assert (await enforcer.enforce(read)).allowed

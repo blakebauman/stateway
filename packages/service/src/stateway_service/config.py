@@ -1,9 +1,10 @@
 """Service configuration: a TOML file plus environment variables for secrets."""
 
 import hashlib
+import logging
 import os
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -16,18 +17,20 @@ from stateway_policy import (
     Enforcer,
     PolicyDecisionPoint,
     QueueApprover,
+    Revocations,
     SegmentShipper,
     load_bundle,
 )
 from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
-from .app import ServiceDependencies
+from .app import PolicyState, ServiceDependencies
 from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier
 from .storage import store_from_url
 
 __all__ = [
     "AuthConfig",
     "ConfigurationError",
+    "RevokedConfig",
     "ServiceConfig",
     "ShippingConfig",
     "dependencies",
@@ -35,8 +38,20 @@ __all__ = [
 ]
 
 
+_log = logging.getLogger(__name__)
+
+
 class ConfigurationError(ValueError):
     pass
+
+
+class RevokedConfig(BaseModel):
+    """The kill switch: agents and tools denied before policy. Reloaded on ``SIGHUP``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    agents: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()
 
 
 class AuthConfig(BaseModel):
@@ -111,7 +126,14 @@ class ServiceConfig(BaseModel):
     approvals_db: Path | None = None
     approvers: dict[str, str] = Field(default_factory=dict)
     shipping: ShippingConfig | None = None
+    revoked: RevokedConfig = RevokedConfig()
     auth: AuthConfig
+
+
+_RELOADED = frozenset(
+    {"policy_bundle", "policy_bundle_digest", "catalog", "catalog_digest", "revoked"}
+)
+"""Settings a ``SIGHUP`` applies. Any other change needs a restart."""
 
 
 def load_config(path: Path) -> ServiceConfig:
@@ -158,13 +180,15 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
 
 
 def dependencies(
-    config: ServiceConfig, environ: Mapping[str, str] | None = None
+    config: ServiceConfig,
+    environ: Mapping[str, str] | None = None,
+    *,
+    config_path: Path | None = None,
 ) -> ServiceDependencies:
+    """Build the service. With ``config_path``, ``SIGHUP`` re-reads that file and applies
+    its policy bundle, tool catalog and ``[revoked]`` section without a restart."""
     env = os.environ if environ is None else environ
-    bundle = load_bundle(config.policy_bundle, expected_digest=config.policy_bundle_digest)
-    unknown = set(config.identities.values()) - {a.agent_id for a in bundle.registry.agents}
-    if unknown:
-        raise ConfigurationError(f"Identities map to unregistered agents: {sorted(unknown)}")
+    state = _policy_state(config)
     if overlap := set(config.identities) & set(config.approvers):
         raise ConfigurationError(f"Subjects cannot be both agents and approvers: {sorted(overlap)}")
     if config.approvers and config.approvals_db is None:
@@ -172,21 +196,22 @@ def dependencies(
     queue = ApprovalQueue(config.approvals_db) if config.approvals_db is not None else None
     sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
     shippers = _shippers(config, env)
-    catalog = _load_catalog(config)
     verifier = _verifier(config.auth, env, config.tenant_id)
     # Open the log last: it takes the single-writer lock, which a failed start must not hold.
     log = DecisionLog(config.decision_log)
     return ServiceDependencies(
         enforcer=Enforcer(
-            PolicyDecisionPoint(bundle),
+            state.pdp,
             log,
             approver=QueueApprover(queue, timeout_seconds=config.approval_timeout_seconds)
             if queue is not None
             else None,
             # The queue approver enforces the deadline itself; this outer bound is a backstop.
             approval_timeout_seconds=config.approval_timeout_seconds + 10,
+            revocations=state.revocations,
         ),
-        catalog=catalog,
+        catalog=state.catalog,
+        reload=_reloader(config_path, config) if config_path is not None else None,
         discovery_interval_seconds=config.discovery_interval_seconds,
         max_request_bytes=config.max_request_bytes,
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
@@ -204,6 +229,37 @@ def dependencies(
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _policy_state(config: ServiceConfig) -> PolicyState:
+    """Everything a reload replaces, validated together so a bad file changes nothing."""
+    bundle = load_bundle(config.policy_bundle, expected_digest=config.policy_bundle_digest)
+    unknown = set(config.identities.values()) - {a.agent_id for a in bundle.registry.agents}
+    if unknown:
+        raise ConfigurationError(f"Identities map to unregistered agents: {sorted(unknown)}")
+    return PolicyState(
+        pdp=PolicyDecisionPoint(bundle),
+        catalog=_load_catalog(config),
+        revocations=Revocations(
+            agents=frozenset(config.revoked.agents), tools=frozenset(config.revoked.tools)
+        ),
+    )
+
+
+def _reloader(path: Path, current: ServiceConfig) -> Callable[[], PolicyState]:
+    def reload() -> PolicyState:
+        config = load_config(path)
+        state = _policy_state(config)
+        ignored = sorted(
+            name
+            for name in ServiceConfig.model_fields
+            if name not in _RELOADED and getattr(config, name) != getattr(current, name)
+        )
+        if ignored:
+            _log.warning("Restart to apply changes to: %s", ", ".join(ignored))
+        return state
+
+    return reload
 
 
 def _load_catalog(config: ServiceConfig) -> ToolCatalog:

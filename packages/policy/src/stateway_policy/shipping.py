@@ -158,6 +158,7 @@ class SegmentShipper:
         self._max_records = max_records
         self._max_bytes = max_bytes
         self.status = ShipperStatus(destination=name)
+        self._shipping = asyncio.Lock()
         checkpoint = _Checkpoint.read(self._checkpoint, self._log)
         self.status.shipped_sequence = checkpoint.next_sequence - 1
 
@@ -210,7 +211,15 @@ class SegmentShipper:
         return b"".join(chosen), len(chosen), end
 
     async def ship_once(self) -> int:
-        """Ship at most one segment. Return the number of records shipped."""
+        """Ship at most one segment. Return the number of records shipped.
+
+        One shipment runs at a time: uploads and checkpoint writes for the same destination
+        share file names, so two in flight would collide.
+        """
+        async with self._shipping:
+            return await self._ship_once()
+
+    async def _ship_once(self) -> int:
         checkpoint = await asyncio.to_thread(_Checkpoint.read, self._checkpoint, self._log)
         data, count, end = await asyncio.to_thread(self._read_batch, checkpoint)
         if count == 0:
@@ -231,16 +240,24 @@ class SegmentShipper:
         return total
 
     async def run(self, *, interval_seconds: float) -> None:
-        """Ship forever. Errors are recorded in ``status`` and retried; they never raise."""
+        """Ship forever. Errors are recorded in ``status`` and retried; they never raise.
+
+        Cancelling ``run`` stops the loop but lets an attempt already in progress finish:
+        its upload runs in a thread that cancellation cannot stop, so a later
+        :meth:`flush` waits for it instead of racing it.
+        """
         while True:
-            try:
-                await self.flush()
-                self.status.last_success = datetime.now(UTC)
-                self.status.last_error = None
-            except Exception as error:
-                self.status.failures += 1
-                self.status.last_error = type(error).__name__
+            await asyncio.shield(asyncio.ensure_future(self._attempt()))
             await asyncio.sleep(interval_seconds)
+
+    async def _attempt(self) -> None:
+        try:
+            await self.flush()
+            self.status.last_success = datetime.now(UTC)
+            self.status.last_error = None
+        except Exception as error:
+            self.status.failures += 1
+            self.status.last_error = type(error).__name__
 
 
 async def _segment_lines(store: ObjectStore, prefix: str, log_id: str) -> list[str]:

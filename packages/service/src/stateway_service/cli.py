@@ -22,7 +22,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
-        app = build_app(dependencies(config))
+        app = build_app(dependencies(config, config_path=args.config))
     except (ConfigurationError, OSError, ValueError) as error:
         print(f"stateway: {error}", file=sys.stderr)
         return 2
