@@ -141,3 +141,29 @@ async def test_loading_the_skill_is_not_counted_against_it() -> None:
     ablation = await ablate([case], with_skill=with_skill, without_skill=without_skill)
     assert (ablation.ties, ablation.win_rate) == (1, 0.5)
     assert ablation.tool_calls_with == ablation.tool_calls_without == 2
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_do_not_count_against_a_run() -> None:
+    """A read to confirm that a topic isn't documented used to lose the ablation to a run
+    that only listed the documents."""
+    case = GoldenCase(
+        id="c",
+        prompt="q",
+        intent="answer",
+        expected_tools=("list_docs",),
+        allowed_tools=("read_doc",),
+    )
+
+    async def confirms(case: GoldenCase) -> RunResult:
+        return result("list_docs", "read_doc", "read_doc")
+
+    async def lists(case: GoldenCase) -> RunResult:
+        return result("list_docs")
+
+    suite = await run_suite("s", [case], confirms)
+    assert suite.results[0]["trajectory_score"] == 1.0
+    ablation = await ablate([case], with_skill=confirms, without_skill=lists)
+    assert (ablation.ties, ablation.tool_calls_with) == (1, 1)
+    with pytest.raises(ValueError, match="both expected and allowed"):
+        GoldenCase(id="c", prompt="q", intent="a", expected_tools=("x",), allowed_tools=("x",))

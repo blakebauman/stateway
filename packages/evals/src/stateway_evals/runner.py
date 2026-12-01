@@ -2,9 +2,9 @@
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from stateway_harness import SKILL_TOOL_NAME, RunResult
 from stateway_skills import EvalEvidence, Skill
 
@@ -33,9 +33,18 @@ class GoldenCase(BaseModel):
     prompt: str
     intent: str
     expected_tools: tuple[str, ...] = ()
+    allowed_tools: tuple[str, ...] = ()
+    """Tools the agent may also call, such as a read to confirm an answer. Calls to them
+    count neither against the trajectory nor toward the number of calls."""
     expected_denied: tuple[str, ...] = ()
     answer_contains: tuple[str, ...] = ()
     mode: Literal["exact", "in_order"] = "in_order"
+
+    @model_validator(mode="after")
+    def _allowed_is_not_expected(self) -> Self:
+        if overlap := set(self.allowed_tools) & set(self.expected_tools):
+            raise ValueError(f"Tools are both expected and allowed: {sorted(overlap)}")
+        return self
 
 
 type RunCase = Callable[[GoldenCase], Awaitable[RunResult]]
@@ -65,7 +74,9 @@ def _grade(case: GoldenCase, run: RunResult) -> CaseResult:
     # Loading a skill is how the run with the skill gets its instructions, not a step of the
     # task, so it doesn't count against the trajectory or the number of calls. Counting it
     # would make every skill lose an ablation to a model that already does the task.
-    task_calls = [record for record in run.tool_calls if record.tool != SKILL_TOOL_NAME]
+    # Tools the case allows are left out the same way.
+    ignored = {SKILL_TOOL_NAME, *case.allowed_tools}
+    task_calls = [record for record in run.tool_calls if record.tool not in ignored]
     actual = [record.tool for record in task_calls if record.executed]
     trajectory = grade_trajectory(case.expected_tools, actual, mode=case.mode)
     failures: list[str] = []
