@@ -23,6 +23,12 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The project targets Python 3.14 (requires-python, CI). Moving to a new Python version
+      # is a deliberate change, made once every dependency ships wheels for it. Digest
+      # updates of the 3.14-slim tag still come through.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       images:
         patterns: ["*"]
