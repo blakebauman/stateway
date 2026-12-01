@@ -10,7 +10,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "stateway-harness==0.0.0",
     "stateway-skills==0.0.0",
-    "pydantic==2.13.5",
+    "pydantic==2.14.4",
 ]
 
 [tool.uv.sources]

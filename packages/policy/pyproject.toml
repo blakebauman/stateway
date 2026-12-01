@@ -9,7 +9,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "cedarpy==4.12.2",
-    "pydantic==2.13.5",
+    "pydantic==2.14.4",
 ]
 
 [build-system]
