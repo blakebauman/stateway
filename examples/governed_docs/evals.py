@@ -1,6 +1,7 @@
 """Evaluate the docs assistant's skills with a real model.
 
     uv run python -m examples.governed_docs.evals --model qwen3.6:27b [--skill update-docs]
+        [--repeat 3]
 
 ``make eval MODEL=...`` runs the same. Each golden case runs the docs assistant in process,
 with policy enforced and the decision log written, against a fresh copy of the example
@@ -13,7 +14,8 @@ report gives each skill's ``EvalEvidence`` for its exact digest and whether that
 would let it be promoted to the ``core`` tier.
 
 Any OpenAI-compatible endpoint works; the default is a local Ollama. Models are not
-deterministic, so treat one run as a sample and repeat it before acting on a close result.
+deterministic, so ``--repeat N`` runs every case N times and the rates average over all of
+them. The case count in the evidence stays the number of distinct cases.
 """
 
 import argparse
@@ -187,7 +189,7 @@ class Evaluation:
 
 
 async def evaluate_skill(
-    evaluation: Evaluation, skill_name: str, cases: Sequence[GoldenCase]
+    evaluation: Evaluation, skill_name: str, cases: Sequence[GoldenCase], repeat: int = 1
 ) -> dict[str, object]:
     """Run one skill's suite and ablation, and judge the evidence against promotion."""
     with_all = evaluation.assigned
@@ -199,8 +201,10 @@ async def evaluate_skill(
     async def without_skill(case: GoldenCase) -> RunResult:
         return await evaluation.run(case, without)
 
-    suite = await run_suite(f"{skill_name}-golden", cases, with_skill)
-    ablation = await ablate(cases, with_skill=with_skill, without_skill=without_skill)
+    suite = await run_suite(f"{skill_name}-golden", cases, with_skill, repeat=repeat)
+    ablation = await ablate(
+        cases, with_skill=with_skill, without_skill=without_skill, repeat=repeat
+    )
     skill = load_skill(HERE / "skills" / skill_name)
     evidence = to_evidence(skill, suite, ablation)
     try:
@@ -221,6 +225,8 @@ async def evaluate(
     model: str,
     workdir: Path,
     suites: Mapping[str, Sequence[GoldenCase]] = GOLDEN_CASES,
+    *,
+    repeat: int = 1,
 ) -> dict[str, object]:
     """Evaluate each skill in ``suites``."""
     evaluation = await asyncio.to_thread(Evaluation, provider, model, workdir)
@@ -229,8 +235,8 @@ async def evaluate(
         raise ValueError(f"Skills not assigned to {AGENT_ID}: {sorted(unknown)}")
     skills: dict[str, object] = {}
     for name, cases in suites.items():
-        skills[name] = await evaluate_skill(evaluation, name, cases)
-    return {"model": model, "skills": skills}
+        skills[name] = await evaluate_skill(evaluation, name, cases, repeat)
+    return {"model": model, "repeat": repeat, "skills": skills}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,8 +250,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(GOLDEN_CASES),
         help="evaluate only this skill (repeatable); default: all",
     )
+    parser.add_argument(
+        "--repeat", type=int, default=1, help="run every case this many times (default 1)"
+    )
     parser.add_argument("--out", type=Path, help="also write the report to this JSON file")
     args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
     key = os.environ.get(args.api_key_env) if args.api_key_env else None
     provider = OpenAICompatibleProvider(
         OpenAICompatibleConfig(
@@ -255,13 +266,15 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     suites = {name: GOLDEN_CASES[name] for name in (args.skill or sorted(GOLDEN_CASES))}
-    runs = sum(3 * len(cases) for cases in suites.values())
+    runs = sum(3 * len(cases) for cases in suites.values()) * args.repeat
     print(
         f"Evaluating {', '.join(suites)} with {args.model}; this makes {runs} agent runs.",
         file=sys.stderr,
     )
     with tempfile.TemporaryDirectory(prefix="stateway-evals-") as workdir:
-        report = asyncio.run(evaluate(provider, args.model, Path(workdir), suites))
+        report = asyncio.run(
+            evaluate(provider, args.model, Path(workdir), suites, repeat=args.repeat)
+        )
     text = json.dumps(report, indent=2)
     print(text)
     if args.out is not None:

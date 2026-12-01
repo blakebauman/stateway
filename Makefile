@@ -77,10 +77,11 @@ agent: ## Run the example agent on the local stack: INTENT= MODEL= PROMPT= [AS_U
 		$(RUN) python -m examples.governed_docs.central --intent '$(INTENT)' \
 		--model '$(MODEL)' "$(PROMPT)"
 
-eval: ## Evaluate the example skills with a real model: MODEL= [SKILL=] [REPORT=report.json]
-	@if [ -z "$(MODEL)" ]; then echo 'Usage: make eval MODEL=qwen3.6:27b [SKILL=update-docs] [REPORT=report.json]'; exit 2; fi
+eval: ## Evaluate the example skills with a real model: MODEL= [SKILL=] [REPEAT=] [REPORT=]
+	@if [ -z "$(MODEL)" ]; then echo 'Usage: make eval MODEL=qwen3.6:27b [SKILL=update-docs] [REPEAT=3] [REPORT=report.json]'; exit 2; fi
 	$(RUN) python -m examples.governed_docs.evals --model '$(MODEL)' \
-		$(if $(SKILL),--skill '$(SKILL)') $(if $(REPORT),--out '$(REPORT)')
+		$(if $(SKILL),--skill '$(SKILL)') $(if $(REPEAT),--repeat '$(REPEAT)') \
+		$(if $(REPORT),--out '$(REPORT)')
 
 approvals: ## Act as the local approver: ARGS="list" or ARGS="approve ID --reason ..."
 	@STATEWAY_TOKEN="$$($(RUN) python -m tools.local_token --approver)" \

@@ -8,8 +8,10 @@ Golden cases, trajectory grading and with-skill versus without-skill ablation.
 - `grade_trajectory(expected, actual)` scores the right tools in the right order
   (`in_order`), or an identical sequence (`exact`).
 - `run_suite(name, cases, run)` grades each case; `run` is an async function that executes
-  an agent for a case, usually with a `RecordedProvider`.
+  an agent for a case, usually with a `RecordedProvider`. With a real model, pass `repeat=N`
+  to run each case N times: rates average over every trial, and `cases` stays the number of
+  distinct cases, so repeats never satisfy a minimum case count.
 - `ablate(cases, with_skill=..., without_skill=...)` compares the two variants with a
-  `Judge`. The default `TrajectoryJudge` is deterministic and sees outcome metrics only.
+  `Judge`, judging each pair of runs separately (`repeat=N` as above). The default `TrajectoryJudge` is deterministic and sees outcome metrics only.
 - `to_evidence(skill, suite, ablation)` binds the results to the skill's digest for
   `stateway_skills.promote`.

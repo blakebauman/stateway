@@ -167,3 +167,34 @@ async def test_allowed_tools_do_not_count_against_a_run() -> None:
     assert (ablation.ties, ablation.tool_calls_with) == (1, 1)
     with pytest.raises(ValueError, match="both expected and allowed"):
         GoldenCase(id="c", prompt="q", intent="a", expected_tools=("x",), allowed_tools=("x",))
+
+
+@pytest.mark.asyncio
+async def test_repeats_average_over_trials_but_never_add_cases(tmp_path: Path) -> None:
+    """One run per case let a single sampled answer decide promotion."""
+    case = GoldenCase(id="c", prompt="q", intent="answer", expected_tools=("read_doc",))
+    answers = iter(["read_doc", "list_docs", "read_doc", "read_doc"])
+
+    async def flaky(case: GoldenCase) -> RunResult:
+        return result(next(answers))
+
+    suite = await run_suite("s", [case], flaky, repeat=4)
+    assert (suite.cases, suite.trials, suite.passed, suite.pass_rate) == (1, 4, 3, 0.75)
+    summary = suite.results[0]
+    assert (summary["passes"], summary["runs"], summary["passed"]) == (3, 4, False)
+    assert summary["trajectory_score"] == 0.75
+    assert summary["failures"] == ["trajectory missing ['read_doc']"]
+
+    async def same(case: GoldenCase) -> RunResult:
+        return result("read_doc")
+
+    ablation = await ablate([case], with_skill=same, without_skill=same, repeat=3)
+    assert (ablation.cases, ablation.trials, ablation.ties, ablation.win_rate) == (1, 3, 3, 0.5)
+
+    folder = tmp_path / "s"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text("---\nname: s\ndescription: d\n---\n1. Read.\n")
+    evidence = to_evidence(load_skill(folder), suite, ablation)
+    assert (evidence.cases, evidence.pass_rate) == (1, 0.75)
+    with pytest.raises(ValueError, match="at least 1"):
+        await run_suite("s", [case], same, repeat=0)
