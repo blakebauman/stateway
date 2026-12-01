@@ -1,5 +1,6 @@
 """Policy administration, a deterministic decision point, audit logging and replay."""
 
+from .approval_queue import ApprovalConflict, ApprovalQueue, PendingApproval, QueueApprover
 from .approvals import (
     ApprovalOutcome,
     ApprovalRequest,
@@ -57,7 +58,9 @@ __all__ = [
     "SKILL_TOOL",
     "AgentRecord",
     "AllowedPrefixes",
+    "ApprovalConflict",
     "ApprovalOutcome",
+    "ApprovalQueue",
     "ApprovalRequest",
     "Approver",
     "CedarEngine",
@@ -82,10 +85,12 @@ __all__ = [
     "MaxValue",
     "OrgPolicy",
     "Outcome",
+    "PendingApproval",
     "PolicyBundle",
     "PolicyDecisionPoint",
     "PolicyEngine",
     "PolicyRegistryError",
+    "QueueApprover",
     "RegistrySnapshot",
     "ReplayChange",
     "ReplayReport",

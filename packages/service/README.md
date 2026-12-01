@@ -8,8 +8,10 @@ or as the container image built from the repository's `Dockerfile`.
 |---|---|---|
 | `GET /health` | none | Liveness |
 | `GET /ready` | none | Readiness: policy bundle loaded, audit log directory writable, upstream MCP servers connected. Returns 503 with the failing check names. |
-| `POST /v1/decisions` | required | Decide and record a call for an enforcement point that runs its own tools. Body: `tool`, `intent`, `inputs`, optional `run_id`, `call_id`, `tenant_id`. |
-| `/mcp` | required | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
+| `POST /v1/decisions` | agent | Decide and record a call for an enforcement point that runs its own tools. Body: `tool`, `intent`, `inputs`, optional `run_id`, `call_id`, `tenant_id`. |
+| `/mcp` | agent | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
+| `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
+| `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending. |
 
 ## Identity
 
@@ -22,7 +24,20 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
      accepted. The token is read from `Authorization: Bearer` or from a configured header.
    - `static` mode: bearer tokens for local use. The service holds only their SHA-256 hashes,
      read from `STATEWAY_SERVICE_TOKEN_HASHES` as `sha256hex=subject` pairs.
-2. `[identities]` maps subjects to registered agents. Unknown subjects get 401.
+2. `[identities]` maps subjects to registered agents. `[approvers]` maps subjects to the
+   people allowed to decide escalations. A subject cannot be in both, so an agent can never
+   approve its own escalation. Unknown subjects get 401. A known subject on the wrong kind of
+   route gets 403.
+
+## Approvals
+
+When a decision is `escalate`, the call waits while a person decides through
+`/v1/approvals`. The pending request is stored in SQLite (`approvals_db`), so it is visible
+to every approver and auditable after the fact. The wait is bounded by
+`approval_timeout_seconds`. When it times out, the request expires and the call is denied, so
+a late approval cannot apply to it. Requests left pending when the service stops are expired
+at startup. The approver's name and reason are written into the decision record. Without
+`approvals_db`, every escalation is denied.
 
 MCP callers also send:
 
@@ -43,6 +58,7 @@ decision_log = "/var/lib/stateway/decisions.jsonl"
 trace_log = "/var/lib/stateway/trace.jsonl"      # optional
 allowed_hosts = ["stateway.internal:*"]          # MCP DNS-rebinding protection
 approval_timeout_seconds = 300
+approvals_db = "/var/lib/stateway/approvals.db"
 
 [servers]
 docs = "https://docs-mcp.internal/mcp"
@@ -52,6 +68,9 @@ docs-assistant = ["list_docs", "read_doc", "write_doc"]
 
 [identities]
 "docs-assistant@agents.example.com" = "docs-assistant"
+
+[approvers]
+"lead@example.com" = "Docs lead"
 
 [auth]
 mode = "jwt"
@@ -64,5 +83,4 @@ subject_claim = "sub"
 
 The container image runs as an unprivileged user, reads its configuration from
 `/etc/stateway/service.toml`, writes to `/var/lib/stateway`, listens on port 8080, and probes
-`/health`. Escalations use the deny-all approver until a durable approver is configured,
-so actions that require approval are denied.
+`/health`.

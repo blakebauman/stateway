@@ -11,8 +11,11 @@
 - [x] Central mode: one container image serving the gateway proxy (MCP over Streamable HTTP)
   and a decision API, with `/health` and `/ready`, behind verified caller identity
   (ADR-0002, ADR-0008).
-- Deployment adapters: a durable approver backed by a workflow engine, an object-store
-  shipper for decision-log segments, and an optional second sink for decision logs.
+- [x] Durable approvals: a SQLite-backed queue and approver API in central mode, with
+  separate approver identities. A workflow-engine adapter (ADR-0008) can implement the same
+  `Approver` protocol later.
+- Deployment adapters: an object-store shipper for decision-log segments, and an optional
+  second sink for decision logs.
 - [x] Typed `Decider` for choosing the session intent, with confidence bands (ADR-0006).
   A model-backed decider waits for eval evidence that it beats the rules.
 - Skill bundle signing; on-behalf-of identity propagation; tenant isolation beyond

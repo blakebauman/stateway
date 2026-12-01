@@ -38,7 +38,9 @@ print(decision.explain())
 - **Audit log:** `DecisionLog.append()` fsyncs a hash-chained record before returning.
   `verify_decision_log()` detects edits, deletions and reordering.
 - **Approvals:** `request_approval()` denies on timeout or approver failure.
-  `DenyAllApprover` is the default.
+  `DenyAllApprover` is the default. `QueueApprover` waits for a person to resolve the request
+  in a SQLite-backed `ApprovalQueue`. Rows expire on timeout and at startup, so a late
+  approval never applies to a call that was already denied.
 - **Intent selection:**
   - `select_intent(agent, request, decider, bands)` asks a typed `Decider` to choose among
     the agent's declared intents only.

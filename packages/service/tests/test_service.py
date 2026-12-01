@@ -1,5 +1,6 @@
 """The central service: identity, readiness, the MCP proxy and the decision API."""
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -19,10 +20,12 @@ from mcp.types import TextContent
 from stateway_gateway import ToolCatalog, ToolDescriptor
 from stateway_policy import (
     AgentRecord,
+    ApprovalQueue,
     DecisionLog,
     Enforcer,
     Intent,
     PolicyDecisionPoint,
+    QueueApprover,
     RegistrySnapshot,
     ToolPolicySpec,
     compile_bundle,
@@ -287,4 +290,125 @@ mode = "static"
         dependencies(load_config(tmp_path / "service.toml"), {})
     (tmp_path / "service.toml").write_text(config_text.replace('= "docs"', '= "ghost"'))
     with pytest.raises(ConfigurationError, match="unregistered agents"):
+        dependencies(load_config(tmp_path / "service.toml"), env)
+
+
+APPROVER_TOKEN = "lead-approver-token"  # noqa: S105 - test credential
+
+
+def approval_deps(tmp_path: Path, documents: dict[str, str]) -> ServiceDependencies:
+    bundle = compile_bundle(
+        registry().model_copy(
+            update={
+                "agents": (
+                    registry()
+                    .agents[0]
+                    .model_copy(
+                        update={
+                            "intents": (
+                                Intent(
+                                    name="edit",
+                                    description="d",
+                                    actions=("read_doc", "write_doc"),
+                                    approval_required=("write_doc",),
+                                ),
+                            )
+                        }
+                    ),
+                )
+            }
+        )
+    )
+    queue = ApprovalQueue(tmp_path / "approvals.db")
+    base = deps(tmp_path, documents, MemoryTraceSink())
+    return replace(
+        base,
+        enforcer=Enforcer(
+            PolicyDecisionPoint(bundle),
+            DecisionLog(tmp_path / "decisions.jsonl"),
+            approver=QueueApprover(queue, poll_seconds=0.01),
+            approval_timeout_seconds=5,
+        ),
+        verifier=StaticTokenVerifier(
+            {hash_token(TOKEN): "svc:docs", hash_token(APPROVER_TOKEN): "user:lead"}
+        ),
+        approvals=queue,
+        approvers={"user:lead": "lead@example.com"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_escalated_call_waits_for_a_human_approval(tmp_path: Path) -> None:
+    documents = {"docs/a.md": "original"}
+    service = approval_deps(tmp_path, documents)
+    agent_headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "edit"}
+    approver = {"authorization": f"Bearer {APPROVER_TOKEN}"}
+    async with running(service, agent_headers) as http:
+
+        async def approve_when_pending() -> str:
+            for _ in range(300):
+                listing = await http.get("/v1/approvals", headers=approver)
+                if pending := listing.json()["pending"]:
+                    decision_id: str = pending[0]["decision_id"]
+                    assert pending[0]["inputs"] == {"path": "docs/a.md"}
+                    self_approval = await http.post(
+                        f"/v1/approvals/{decision_id}",
+                        json={"approved": True, "reason": "mine"},
+                    )
+                    assert self_approval.status_code == 403
+                    decided = await http.post(
+                        f"/v1/approvals/{decision_id}",
+                        json={"approved": True, "reason": "diff reviewed"},
+                        headers=approver,
+                    )
+                    assert decided.json()["status"] == "approved"
+                    again = await http.post(
+                        f"/v1/approvals/{decision_id}",
+                        json={"approved": False, "reason": "changed my mind"},
+                        headers=approver,
+                    )
+                    assert again.status_code == 409
+                    return decision_id
+                await asyncio.sleep(0.01)
+            raise AssertionError("no pending approval appeared")
+
+        async def agent_call() -> bool:
+            async with mcp_session(http) as session:
+                result = await session.call_tool(
+                    "write_doc", {"path": "docs/a.md", "content": "new"}
+                )
+            return bool(result.is_error)
+
+        is_error, decision_id = await asyncio.gather(agent_call(), approve_when_pending())
+        mcp_by_approver = await http.post("/mcp", json={}, headers=approver)
+    assert not is_error and documents == {"docs/a.md": "new"}
+    assert mcp_by_approver.status_code == 403
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.decision.decision_id == decision_id
+    assert record.final_outcome == "allow"
+    assert record.approval is not None and record.approval.approver == "lead@example.com"
+
+
+def test_config_keeps_agents_and_approvers_apart(tmp_path: Path) -> None:
+    bundle = compile_bundle(registry())
+    save_bundle(bundle, tmp_path / "bundle.json")
+    catalog().save(tmp_path / "catalog.json")
+    (tmp_path / "service.toml").write_text(f"""
+policy_bundle = "bundle.json"
+policy_bundle_digest = "{bundle.digest}"
+catalog = "catalog.json"
+decision_log = "decisions.jsonl"
+approvals_db = "approvals.db"
+
+[identities]
+"svc:docs" = "docs"
+
+[approvers]
+"svc:docs" = "docs pretending to be a person"
+
+[auth]
+mode = "static"
+""")
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    with pytest.raises(ConfigurationError, match="both agents and approvers"):
         dependencies(load_config(tmp_path / "service.toml"), env)

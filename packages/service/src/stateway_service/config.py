@@ -9,7 +9,14 @@ from typing import Literal
 from jwt import PyJWKClient
 from pydantic import BaseModel, ConfigDict, Field
 from stateway_gateway import ToolCatalog
-from stateway_policy import DecisionLog, Enforcer, PolicyDecisionPoint, load_bundle
+from stateway_policy import (
+    ApprovalQueue,
+    DecisionLog,
+    Enforcer,
+    PolicyDecisionPoint,
+    QueueApprover,
+    load_bundle,
+)
 from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
 from .app import ServiceDependencies
@@ -51,6 +58,8 @@ class ServiceConfig(BaseModel):
     servers: dict[str, str] = Field(default_factory=dict)
     allowlists: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     identities: dict[str, str] = Field(default_factory=dict)
+    approvals_db: Path | None = None
+    approvers: dict[str, str] = Field(default_factory=dict)
     auth: AuthConfig
 
 
@@ -59,7 +68,7 @@ def load_config(path: Path) -> ServiceConfig:
     with path.open("rb") as stream:
         data = tomllib.load(stream)
     base = path.parent
-    for key in ("policy_bundle", "catalog", "decision_log", "trace_log"):
+    for key in ("policy_bundle", "catalog", "decision_log", "trace_log", "approvals_db"):
         if key in data and not Path(data[key]).is_absolute():
             data[key] = str(base / data[key])
     return ServiceConfig.model_validate(data)
@@ -102,11 +111,17 @@ def dependencies(
     unknown = set(config.identities.values()) - {a.agent_id for a in bundle.registry.agents}
     if unknown:
         raise ConfigurationError(f"Identities map to unregistered agents: {sorted(unknown)}")
+    if overlap := set(config.identities) & set(config.approvers):
+        raise ConfigurationError(f"Subjects cannot be both agents and approvers: {sorted(overlap)}")
+    if config.approvers and config.approvals_db is None:
+        raise ConfigurationError("approvers need approvals_db")
+    queue = ApprovalQueue(config.approvals_db) if config.approvals_db is not None else None
     sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
     return ServiceDependencies(
         enforcer=Enforcer(
             PolicyDecisionPoint(bundle),
             DecisionLog(config.decision_log),
+            approver=QueueApprover(queue) if queue is not None else None,
             approval_timeout_seconds=config.approval_timeout_seconds,
         ),
         catalog=ToolCatalog.load(config.catalog),
@@ -118,4 +133,6 @@ def dependencies(
         decision_log_dir=str(config.decision_log.parent),
         allowed_hosts=config.allowed_hosts,
         allowed_origins=config.allowed_origins,
+        approvals=queue,
+        approvers=dict(config.approvers),
     )

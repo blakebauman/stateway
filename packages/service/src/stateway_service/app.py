@@ -34,7 +34,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
-from stateway_policy import DecisionLogError, DecisionRequest, Enforcer
+from stateway_policy import (
+    ApprovalConflict,
+    ApprovalQueue,
+    DecisionLogError,
+    DecisionRequest,
+    Enforcer,
+)
 from stateway_telemetry import ToolCallTraced, TraceRecorder
 
 from .identity import IdentityMap, IdentityVerifier
@@ -43,6 +49,8 @@ __all__ = ["DecisionApiRequest", "ServiceDependencies", "build_app"]
 
 _PUBLIC = frozenset({"/health", "/ready"})
 _AGENT_KEY = "stateway_agent"
+_APPROVER_KEY = "stateway_approver"
+_APPROVER_PATHS = ("/v1/approvals",)
 
 
 class DecisionApiRequest(BaseModel):
@@ -70,27 +78,55 @@ class ServiceDependencies:
     decision_log_dir: str
     allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
     allowed_origins: tuple[str, ...] = ()
+    approvals: ApprovalQueue | None = None
+    approvers: Mapping[str, str] | None = None
+    """Verified subjects allowed to decide escalations, mapped to approver names."""
+
+
+class ApprovalDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    approved: bool
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class _Identity:
-    """Pure ASGI middleware: verify every non-public HTTP request and attach the agent."""
+    """Pure ASGI middleware: verify every non-public HTTP request and attach the principal.
 
-    def __init__(self, app: ASGIApp, verifier: IdentityVerifier, identities: IdentityMap) -> None:
+    A verified subject is either an agent or an approver, never both (configuration
+    enforces this). Approvers may only use the approval routes; agents may not use them.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        verifier: IdentityVerifier,
+        identities: IdentityMap,
+        approvers: Mapping[str, str],
+    ) -> None:
         self._app = app
         self._verifier = verifier
         self._identities = identities
+        self._approvers = dict(approvers)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in _PUBLIC:
             await self._app(scope, receive, send)
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
-        agent = self._identities.agent_for(await self._verifier.verify(headers))
-        if agent is None:
-            response = JSONResponse({"error": "unauthenticated"}, status_code=401)
-            await response(scope, receive, send)
+        subject = await self._verifier.verify(headers)
+        agent = self._identities.agent_for(subject)
+        approver = self._approvers.get(subject) if subject is not None else None
+        if agent is None and approver is None:
+            await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
-        scope.setdefault("state", {})[_AGENT_KEY] = agent
+        wants_approvals = scope["path"].startswith(_APPROVER_PATHS)
+        if (wants_approvals and approver is None) or (not wants_approvals and agent is None):
+            await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+        state[_AGENT_KEY] = agent
+        state[_APPROVER_KEY] = approver
         await self._app(scope, receive, send)
 
 
@@ -254,8 +290,48 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             }
         )
 
+    async def list_approvals(request: Request) -> Response:
+        if deps.approvals is None:
+            return JSONResponse({"error": "approvals_not_configured"}, status_code=404)
+        pending = await deps.approvals.pending()
+        return JSONResponse(
+            {
+                "pending": [
+                    {
+                        "created_at": item.created_at.isoformat(),
+                        **item.request.model_dump(mode="json"),
+                    }
+                    for item in pending
+                ]
+            }
+        )
+
+    async def decide_approval(request: Request) -> Response:
+        approver = getattr(request.state, _APPROVER_KEY, None)
+        if deps.approvals is None or not isinstance(approver, str):
+            return JSONResponse({"error": "approvals_not_configured"}, status_code=404)
+        try:
+            body = ApprovalDecisionBody.model_validate_json(await request.body())
+        except ValidationError as error:
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
+                status_code=422,
+            )
+        decision_id = request.path_params["decision_id"]
+        try:
+            await deps.approvals.resolve(
+                decision_id, approved=body.approved, approver=approver, reason=body.reason
+            )
+        except ApprovalConflict:
+            return JSONResponse({"error": "not_pending"}, status_code=409)
+        return JSONResponse(
+            {"decision_id": decision_id, "status": "approved" if body.approved else "denied"}
+        )
+
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        if deps.approvals is not None:
+            await deps.approvals.expire_pending()
         async with AsyncExitStack() as stack:
             for name, target in deps.upstreams.items():
                 gateway.attach(name, await stack.enter_async_context(McpClientConnection(target)))
@@ -267,9 +343,18 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/health", health, methods=["GET"]),
             Route("/ready", ready, methods=["GET"]),
             Route("/v1/decisions", decisions, methods=["POST"]),
+            Route("/v1/approvals", list_approvals, methods=["GET"]),
+            Route("/v1/approvals/{decision_id}", decide_approval, methods=["POST"]),
             Mount("/", app=mcp_app),
         ],
-        middleware=[Middleware(_Identity, verifier=deps.verifier, identities=deps.identities)],
+        middleware=[
+            Middleware(
+                _Identity,
+                verifier=deps.verifier,
+                identities=deps.identities,
+                approvers=deps.approvers or {},
+            )
+        ],
         lifespan=lifespan,
     )
     return app
