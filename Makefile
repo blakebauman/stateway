@@ -9,7 +9,8 @@ ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help sync fix format lint format-check typecheck test schemas release check \
-	audit provenance example image image-check local serve serve-stop token clean
+	audit provenance example image image-check local serve serve-stop token agent \
+	approvals clean
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -65,6 +66,20 @@ serve: local ## Run central mode locally in Docker on http://127.0.0.1:8080
 
 token: ## Mint a local token: ARGS="--intent I [--user U]" or ARGS="--approver"
 	@$(RUN) python -m tools.local_token $(ARGS)
+
+agent: ## Run the example agent on the local stack: INTENT= MODEL= PROMPT= [AS_USER=]
+	@if [ -z "$(INTENT)" ] || [ -z "$(MODEL)" ] || [ -z "$(PROMPT)" ]; then \
+		echo 'Usage: make agent INTENT=answer_question MODEL=qwen3.6:27b PROMPT="..." [AS_USER=dana@example.com]'; \
+		exit 2; \
+	fi
+	@STATEWAY_TOKEN="$$($(RUN) python -m tools.local_token --intent '$(INTENT)' \
+		$(if $(AS_USER),--user '$(AS_USER)'))" \
+		$(RUN) python -m examples.governed_docs.central --intent '$(INTENT)' \
+		--model '$(MODEL)' "$(PROMPT)"
+
+approvals: ## Act as the local approver: ARGS="list" or ARGS="approve ID --reason ..."
+	@STATEWAY_TOKEN="$$($(RUN) python -m tools.local_token --approver)" \
+		$(RUN) stateway approvals $(ARGS)
 
 serve-stop: ## Stop local central mode, keeping its decision log volume
 	docker compose -f deploy/local/compose.yaml down

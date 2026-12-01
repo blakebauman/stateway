@@ -151,3 +151,28 @@ async def test_a_delegated_write_waits_for_a_human_approval(tmp_path: Path) -> N
     (record,) = read_decisions(tmp_path / "data" / "decisions.jsonl")
     assert record.request.on_behalf_of == "dana@example.com"
     assert record.approval is not None and record.approval.approver == "Local approver"
+
+
+@pytest.mark.asyncio
+async def test_the_central_example_runs_the_registry_agent(tmp_path: Path) -> None:
+    """examples.governed_docs.central, as `make agent` runs it, with a recorded model."""
+    from examples.governed_docs.central import run_central
+
+    service = await asyncio.to_thread(_service, tmp_path, dict(SAMPLE_DOCUMENTS))
+    token = mint(tmp_path, intent="answer_question")
+    provider = RecordedProvider(_calls(("read_doc", {"path": "docs/oncall.md"})))
+    async with _running(service) as transport:
+        result = await run_central(
+            "How often does on-call rotate?",
+            intent="answer_question",
+            token=token,
+            model="m",
+            provider=provider,
+            url=BASE,
+            transport=transport,
+        )
+    (read,) = result.tool_calls
+    assert read.executed and read.verdict.reason_code == "permitted"
+    assert result.final_text == "done"
+    system = provider.requests[0].messages[0].content
+    assert "documentation assistant" in system, "the persona comes from the registry"

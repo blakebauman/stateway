@@ -3,6 +3,8 @@
 - ``stateway serve --config PATH`` runs the service.
 - ``stateway verify-log --config PATH`` checks the local log and every shipped copy.
 - ``stateway verify-segments DESTINATION`` checks a shipped copy from storage alone.
+- ``stateway approvals list|approve|deny`` lists and decides pending approvals on a running
+  service, as an approver. The token comes from ``STATEWAY_TOKEN``, never the command line.
 
 The verify commands exit 0 when everything verifies, 1 when a check fails and 2 when the
 arguments or configuration are unusable. They print a JSON report, take no locks and only
@@ -12,7 +14,11 @@ read, so they can run while the service is writing.
 import argparse
 import asyncio
 import json
+import os
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -54,12 +60,56 @@ def main(argv: list[str] | None = None) -> int:
     shipped.add_argument("--log-id", default="default", help="the [shipping] log_id")
     shipped.add_argument("--endpoint-url", help="for S3-compatible storage other than AWS")
     shipped.add_argument("--region")
+    approvals = commands.add_parser("approvals", help="List or decide pending approvals")
+    approvals.add_argument("--url", default=os.environ.get("STATEWAY_URL", "http://127.0.0.1:8080"))
+    actions = approvals.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="List pending approvals")
+    for verb in ("approve", "deny"):
+        action = actions.add_parser(verb, help=f"{verb.capitalize()} a pending approval")
+        action.add_argument("decision_id")
+        action.add_argument("--reason", required=True)
     args = parser.parse_args(argv)
+    if args.command == "approvals":
+        return _approvals(args)
     if args.command == "verify-log":
         return _run(lambda: _verify_log(args.config))
     if args.command == "verify-segments":
         return _run(lambda: _verify_segments(args))
     return _serve(args)
+
+
+def _approvals(args: argparse.Namespace) -> int:
+    """Call the approval routes as the approver whose token is in ``STATEWAY_TOKEN``.
+    Prints the service's JSON; exits 1 when the service refuses, for example 409 when the
+    approval is no longer pending."""
+    token = os.environ.get("STATEWAY_TOKEN")
+    if not token:
+        print("stateway: set STATEWAY_TOKEN to an approver token", file=sys.stderr)
+        return 2
+    base = args.url.rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        print("stateway: --url must be http:// or https://", file=sys.stderr)
+        return 2
+    url, body = f"{base}/v1/approvals", None
+    if args.action != "list":
+        url = f"{url}/{urllib.parse.quote(args.decision_id, safe='')}"
+        body = json.dumps({"approved": args.action == "approve", "reason": args.reason}).encode()
+    request = urllib.request.Request(  # noqa: S310 - the scheme is checked above
+        url,
+        data=body,
+        method="GET" if body is None else "POST",
+        headers={"authorization": f"Bearer {token}", "content-type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310
+            print(json.dumps(json.loads(response.read()), indent=2))
+            return 0
+    except urllib.error.HTTPError as error:
+        print(f"stateway: {error.code} {error.read().decode(errors='replace')}", file=sys.stderr)
+        return 1
+    except (urllib.error.URLError, OSError) as error:
+        print(f"stateway: {error}", file=sys.stderr)
+        return 2
 
 
 def _serve(args: argparse.Namespace) -> int:
