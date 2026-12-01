@@ -2,16 +2,13 @@
 
 ## 1. Verdict
 
-**SHIP.** No blocker remains, and every finding of High severity is fixed. Since the first
-audit, SR-1 to SR-8 and SR-10 to SR-16 are fixed. Every check passes on `a33a161`; SR-5 to
-SR-8 and SR-12 to SR-14 were fixed afterwards. One finding remains open, SR-9 (Medium), and it
-doesn't qualify under the freeze.
+**SHIP.** No blocker remains, and all sixteen findings are closed. Every check passes on
+`a33a161`; SR-5 to SR-9 and SR-12 to SR-14 were fixed afterwards. Two fixes depend on how a
+deployment is configured, as listed below.
 
 ## 2. Remaining risks
 
-One finding remains open: the `cedarpy` binding's provenance is unconfirmed (SR-9).
-
-Two fixes depend on how a deployment is configured:
+No finding remains open. Two fixes depend on how a deployment is configured:
 
 - Binding the intent to the session (SR-8) needs `[auth] intent_claim`, which needs JWT auth.
   Without it, the caller still names the intent on each request, as `SECURITY.md` describes.
@@ -19,6 +16,9 @@ Two fixes depend on how a deployment is configured:
 - Shipped segments are write-once from the service's side (SR-7), but anyone else with write
   access to the bucket can still replace them. `SECURITY.md` and the service README require a
   write-once retention lock on production buckets.
+
+The policy engine depends on a community binding with one main maintainer (SR-9). Its
+provenance is now verified in CI, and ADR-0001 lists when to revisit it and the fallbacks.
 
 ## 3. Scope and verification
 
@@ -47,7 +47,7 @@ Not checked:
   2026-11-30, and CI runs it on every change and weekly.
 - **Deployed behavior:** no deployment record was available, so every claim below is **Local**
   or **Unverified**.
-- **`cedarpy` provenance:** see SR-9.
+- **`cedarpy` provenance:** verified since SR-9; see ADR-0001.
 
 ## 4. Feature inventory
 
@@ -89,7 +89,7 @@ and the service logs a warning when it is (SR-13).
 | SR-6 | Operations | Medium | `packages/service/src/stateway_service/cli.py` (`verify-log`, `verify-segments`) | Operators could verify the log only by writing Python against `verify_segments` and `cross_verify`. | Done: `stateway verify-log --config` checks the local chain and cross-checks it against every shipped copy; `stateway verify-segments` checks a shipped copy from storage alone. Both print JSON, exit 0, 1 or 2, take no lock, and ignore a last line still being written. | Local: `test_service.py::test_operators_verify_the_log_from_the_command_line` | **Fixed** | N |
 | SR-7 | Audit integrity | Medium | `packages/policy/src/stateway_policy/shipping.py` (`ObjectStore.put_new`, `_ship_once`); `packages/service/src/stateway_service/storage.py` (`S3ObjectStore.put_new`) | The shipper overwrote segment objects, so a replaced segment couldn't be told apart from a re-upload. | Done: segments are write-once. S3 uploads use `If-None-Match: *` and files are published with `os.link`, so an existing key is never replaced. An identical existing object counts as shipped; a different one stops shipping with an error. Production buckets need a write-once retention lock against other writers, as `SECURITY.md` and the service README say. | Local: `test_shipping.py::test_segments_are_write_once`, `test_service.py::test_s3_store_puts_gets_and_lists_with_stubbed_api`; behavior against real S3 or R2 is Unverified | **Fixed** (residual risk documented) | N |
 | SR-8 | Policy | Medium | `packages/service/src/stateway_service/identity.py` (`JwtVerifier`), `app.py` (`_intent`), `config.py` (`AuthConfig.intent_claim`) | In central mode the caller picked the intent on every call through `stateway-intent`, so intent binding was enforced only on the client. | Done: with `[auth] intent_claim`, the intent comes from the verified JWT, a token without the claim is rejected, and a request naming another intent is denied as `intent_mismatch` and recorded. It needs JWT auth and is off by default; without it the caller still names the intent, as `SECURITY.md` says. | Local: `test_service.py::test_a_token_bound_intent_cannot_be_switched_per_call`, `test_without_a_bound_intent_the_request_must_name_one` | **Fixed** (needs `intent_claim`) | N |
-| SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml:11`; `ROADMAP.md` | The maintainer and source of `cedarpy` are still unconfirmed (ADR-0001). | Confirm provenance, or build a stateway-owned binding over the upstream Cedar Rust crate. | Unverified | Open | N |
+| SR-9 | Supply chain | Medium | `packages/policy/pyproject.toml` (`cedarpy==4.12.2`); `tools/verify_provenance.py`; ADR-0001 | The maintainer and source of `cedarpy` were unconfirmed, and PyPI's metadata names neither. | Done: the source is `k9securityio/cedar-py` (Apache-2.0), named by Cedar's own `cedar-awesome` list, and it wraps the official `cedar-policy` 4.12.0 crates. Every wheel pinned in `uv.lock` has a Sigstore build attestation from that repository's `CI.yml` at tag `v4.12.2`; `make provenance` checks this in CI on every change, weekly and after Dependabot updates. ADR-0001 records the evidence, when to revisit (lagging Cedar releases, an inactive maintainer) and the fallbacks. | Local: `make provenance` verified all 9 locked wheels, and rejects a wrong repository, a wrong tag or a wrong hash; `tests/test_provenance.py` | **Fixed** | N |
 | SR-10 | Approvals | Low | `packages/policy/src/stateway_policy/approval_queue.py:205-209` | An approval landing as the wait was cancelled left the queue and the decision log disagreeing. | Done: when the row was already decided at the deadline, the stored decision is returned. | Local: `test_approval_queue.py` | **Fixed** in `8576e17` | N |
 | SR-11 | Supply chain | Low | `packages/skills/src/stateway_skills/bundle.py:32`, `:40-48` | Manifest skill names and file paths weren't validated. | Done: names match the skill name pattern, and empty, `.` and `..` path segments are rejected. | Local: `test_skills.py::test_bundle_manifest_rejects_paths_outside_the_skill` | **Fixed** in `8576e17` | N |
 | SR-12 | Data handling | Low | `packages/harness/src/stateway_harness/tools.py` (`SkillToolSource.call`); `packages/telemetry/src/stateway_telemetry/recorder.py` | Trace files used the default umask, and a failed skill read returned the filesystem path to the model. | Done: trace files are created with mode 0600 (`8576e17`), and an unreadable skill body now returns a generic error to the model while the path goes only to the log. | Local: `test_harness.py::test_unreadable_skills_hide_host_paths_from_the_model` | **Fixed** | N |

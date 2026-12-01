@@ -9,7 +9,7 @@ ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help sync fix format lint format-check typecheck test schemas release check \
-	audit example image image-check clean
+	audit provenance example image image-check clean
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  \033[36m%-13s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -47,6 +47,9 @@ audit: ## Check every locked dependency against known advisories (queries PyPI)
 		--format requirements.txt --quiet --output-file build/requirements-audit.txt
 	$(RUN) pip-audit --disable-pip --require-hashes --progress-spinner off \
 		-r build/requirements-audit.txt
+
+provenance: ## Verify locked cedarpy wheels were built by their source repo (needs gh)
+	$(RUN) python tools/verify_provenance.py
 
 check: lint format-check typecheck test release ## Run every CI check in CI order
 

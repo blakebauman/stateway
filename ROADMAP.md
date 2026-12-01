@@ -26,4 +26,5 @@
   in process, `Delegation` policy rules, and the user in decision records but not traces.
 - [x] Tenant isolation: one deployment per tenant, enforced tenant on every request and
   record, tenant-scoped storage prefixes, and optional tenant-bound tokens.
-- Confirm the maintainer and source repository of the `cedarpy` binding (ADR-0001).
+- [x] Confirm the maintainer and source repository of the `cedarpy` binding (ADR-0001), and
+  verify the build provenance of every locked wheel in CI.
