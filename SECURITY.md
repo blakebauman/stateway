@@ -37,8 +37,11 @@ stateway puts a policy enforcement point in front of every agent tool call:
   session.
 - **The local log is not a standalone trust anchor.** Someone who can rewrite the local log
   file can truncate it or forge a compaction anchor without the local chain noticing.
-  Ship the log to object storage, preferably with object locking or retention enabled, and
-  use `cross_verify()` to check the local log against the shipped copy.
+  Ship the log to object storage and use `stateway verify-log` to check the local log against
+  the shipped copy.
+- **Shipped segments are protected only from the service.** The service writes each segment
+  once and never replaces one, but anyone else with write access to the bucket can. In
+  production, enable a write-once retention lock, such as S3 Object Lock in compliance mode.
 - **Signed skill bundles can be rolled back.** Any bundle signed by a trusted key loads, so
   pin `expected_digest` when you need a specific version.
 - **Constraints match literal text unless you opt in.** Declare path arguments with the

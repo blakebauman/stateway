@@ -63,7 +63,9 @@ print(decision.explain())
   - The decider's answer never enters a policy decision (ADR-0006).
 - **Shipping:**
   - `SegmentShipper` copies sealed runs of the local log to an `ObjectStore`
-    (`FileObjectStore` here; an S3-compatible store is in `stateway-service`).
+    (`FileObjectStore` here; an S3-compatible store is in `stateway-service`). Segments are
+    write-once: a store implements `put_new`, which creates a key only if it doesn't exist,
+    as one atomic step.
   - Shipping fails open: the local fsync still gates every action.
   - `verify_segments()` checks the chain across shipped segments.
   - `DecisionLog.compact()` drops shipped records locally and leaves an anchor line, so

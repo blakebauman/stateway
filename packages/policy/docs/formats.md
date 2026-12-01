@@ -53,6 +53,11 @@ can overlap (for example `0-1` and `0-3`). Verification accepts an overlap only 
 overlapping records are byte-identical. Each destination keeps its checkpoint beside the
 local log in `<log>.ship-<name>.json`.
 
+Segments are write-once. The shipper creates each object with `ObjectStore.put_new`, which
+never replaces an existing key. If the key already holds identical bytes, as after a crash
+between upload and checkpoint, the segment counts as shipped. If it holds different bytes,
+shipping stops with an error and the object is left as it is.
+
 ## `stateway.policy.bundle.v1`
 
 Schema: [policy-bundle.schema.json](policy-bundle.schema.json). A compiled bundle holds the

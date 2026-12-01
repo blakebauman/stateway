@@ -93,7 +93,8 @@ async def test_tampered_segment_is_detected(tmp_path: Path) -> None:
     _, second = await store.list_keys("decisions/default")
     original = await store.get(second)
     assert original is not None
-    await store.put(second, original.replace(b'"read_doc"', b'"write_doc"', 1))
+    # Someone with write access to the bucket replaces the object outside the shipper.
+    (tmp_path / "bucket" / second).write_bytes(original.replace(b'"read_doc"', b'"write_doc"', 1))
     with pytest.raises(DecisionLogError, match="modified"):
         await verify_segments(store)
 
@@ -125,7 +126,7 @@ async def test_replica_keeps_its_own_checkpoint(tmp_path: Path) -> None:
 def test_keys_and_names_are_validated(tmp_path: Path) -> None:
     store = FileObjectStore(tmp_path / "bucket")
     with pytest.raises(ValueError):
-        asyncio.run(store.put("decisions/../../outside", b"x"))
+        asyncio.run(store.put_new("decisions/../../outside", b"x"))
     with pytest.raises(ValueError):
         SegmentShipper(tmp_path / "d.jsonl", store, name="bad/name")
 
@@ -152,14 +153,14 @@ async def test_cancelled_run_never_overlaps_a_flush(
     append(log, 4)
     shipper = SegmentShipper(log.path, FileObjectStore(tmp_path / "store"), name="primary")
     started, release = threading.Event(), threading.Event()
-    original = FileObjectStore._put
+    original = FileObjectStore._put_new
 
-    def slow_put(self: FileObjectStore, key: str, data: bytes) -> None:
+    def slow_put(self: FileObjectStore, key: str, data: bytes) -> bool:
         started.set()
         release.wait(timeout=5)
-        original(self, key, data)
+        return original(self, key, data)
 
-    monkeypatch.setattr(FileObjectStore, "_put", slow_put)
+    monkeypatch.setattr(FileObjectStore, "_put_new", slow_put)
     running = asyncio.create_task(shipper.run(interval_seconds=60))
     await asyncio.to_thread(started.wait, 5)
     running.cancel()
@@ -170,3 +171,32 @@ async def test_cancelled_run_never_overlaps_a_flush(
     await flushing
     assert shipper.status.shipped_sequence == 3
     assert await verify_segments(FileObjectStore(tmp_path / "store")) == 4
+
+
+@pytest.mark.asyncio
+async def test_segments_are_write_once(tmp_path: Path) -> None:
+    """Regression for SR-7: the shipper overwrote existing segment objects."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    append(log, 2)
+    key = "decisions/default/000000000000-000000000001.jsonl"
+    assert await store.put_new("decisions/default/probe.jsonl", b"a") is True
+    assert await store.put_new("decisions/default/probe.jsonl", b"b") is False
+    assert await store.get("decisions/default/probe.jsonl") == b"a"
+    (tmp_path / "bucket" / "decisions/default/probe.jsonl").unlink()
+
+    # Someone writes a different segment under the name the shipper is about to use.
+    forged = b'{"forged": true}\n'
+    await store.put_new(key, forged)
+    shipper = SegmentShipper(log.path, store, name="primary")
+    with pytest.raises(DecisionLogError, match="not overwritten"):
+        await shipper.flush()
+    assert await store.get(key) == forged
+    assert shipper.status.shipped_sequence == -1
+
+    # An identical object, as after a crash between upload and checkpoint, is accepted.
+    (tmp_path / "bucket" / key).unlink()
+    await SegmentShipper(log.path, store, name="first").flush()
+    again = SegmentShipper(log.path, store, name="second")
+    assert await again.flush() == 2 and again.status.shipped_sequence == 1
+    assert await verify_segments(store) == 2

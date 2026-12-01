@@ -38,8 +38,10 @@ keep the slow copy (`_write_compacted`) outside it.
 delays segments but never blocks a call. Segments are exact byte copies named
 `<prefix>/<log_id>/<first>-<last>.jsonl`, and each destination keeps its own checkpoint in
 `<log>.ship-<name>.json`, so the replica never holds back the primary. A crash between upload and
-checkpoint can produce overlapping segments; `verify_segments` accepts an overlap only when the
-records are byte-identical. Keep the shipper correct when the local file is rewritten by
+checkpoint can produce overlapping segments. Segments are write-once: `_ship_once` uses
+`ObjectStore.put_new`, accepts an existing identical object as shipped and refuses a different
+one. Stores must keep the create atomic (`os.link` for files, `If-None-Match: *` for S3).
+`verify_segments` accepts an overlap only when the records are byte-identical. Keep the shipper correct when the local file is rewritten by
 compaction. The local chain alone can't detect a rewrite by someone with write access to the
 file, so `cross_verify` checks a local log against its shipped segments, catching forged anchors
 over unshipped records and tail truncation. Operators run these through
