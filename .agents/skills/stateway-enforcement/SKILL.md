@@ -34,7 +34,9 @@ or an approver exception into a denial, and the default `DenyAllApprover` denies
 `ApprovalQueue` in `approval_queue.py` records each escalation as a pending SQLite row before
 waiting. A timeout or cancellation expires the row so a late approval cannot apply, and rows left
 pending by a stopped process expire at startup. Resolving a non-pending row raises
-`ApprovalConflict`.
+`ApprovalConflict`. `submit` checks the per-agent pending cap and inserts in one transaction.
+A row's `arguments` are removed when it is resolved or expired, and `purge` deletes decided
+rows and truncates the write-ahead log, so call content doesn't stay on disk.
 
 `on_behalf_of` is the verified user an agent acts for. It comes from the embedding application
 through `Session.on_behalf_of` or from an RFC 8693 `act` token in the service, never from the

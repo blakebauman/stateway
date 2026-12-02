@@ -7,11 +7,11 @@ or as the container image built from the repository's `Dockerfile`.
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health` | none | Liveness |
-| `GET /ready` | none | Readiness: policy bundle loaded, audit log directory writable, upstream MCP servers connected, plus one boolean per shipping destination. Returns 503 when a check fails. Reports booleans only. |
+| `GET /ready` | none | Readiness: policy bundle loaded, audit log writable (its directory is writable and no failed write has stopped it), upstream MCP servers connected. Also reports, without gating on them, one boolean per shipping destination and one per upstream server whose tools were last checked successfully (`discovery`). Returns 503 when a check fails. Reports booleans only. |
 | `POST /v1/decisions` | agent | Decide and record a call for an enforcement point that runs its own tools. Body: `tool`, `intent`, `inputs`, optional `run_id`, `call_id`, `tenant_id`. |
 | `/mcp` | agent | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
 | `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
-| `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending. |
+| `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
 
 ## Identity
 
@@ -46,6 +46,15 @@ to every approver and auditable after the fact. The wait is bounded by
 a late approval cannot apply to it. Requests left pending when the service stops are expired
 at startup. The approver's name and reason are written into the decision record. Without
 `approvals_db`, every escalation is denied.
+
+An approval needs a second person. When an agent acts for a user (a delegated token), that
+user can't approve its request, even if they are also an approver: the service answers
+`403 {"error": "self_approval"}`, and another approver must decide.
+
+Approvers see the full call arguments while a request is pending. The arguments are removed
+from `approvals_db` as soon as the request is approved, denied or expired, and decided rows
+are deleted after `approval_retention_days` (30 by default; the decision stays in the decision
+log). Unset it to keep decided rows.
 
 `stateway approvals list`, `stateway approvals approve ID --reason ...` and
 `stateway approvals deny ID --reason ...` call these routes as an approver. The token comes from
@@ -111,7 +120,9 @@ afterwards (`[shipping]`). Segments are exact copies of local records named by s
 range, so `stateway_policy.verify_segments()` can verify the chain from storage alone.
 
 - **Fail-open.** An unavailable store never blocks decisions. `/ready` reports, for each
-  destination, whether its last shipment succeeded, but that doesn't change readiness.
+  destination, whether its last shipment succeeded, but that doesn't change readiness. An
+  attempt that leaves records written before it unshipped counts as failed, so a destination
+  that stops making progress is reported, not only one whose store returns errors.
 - **Shutdown.** The final records are shipped when the service stops.
 - **Destinations.** `s3://bucket/prefix` works with any S3-compatible API; set
   `endpoint_url` for services other than AWS. `file:///path` writes to a mounted volume.
@@ -176,6 +187,22 @@ limit. `stateway serve` accepts at most `max_concurrent_requests` connections an
 once (100 by default) and answers `503` beyond that. A call waiting for approval holds its
 slot until it is decided, so raise the limit if many approvals can be pending at once.
 
+One agent may have at most `max_calls_per_agent` tool calls and decisions in flight (20 by
+default), so a single agent can't take every slot. Calls beyond that are denied with
+`too_many_calls` and recorded. Each upstream tool call is bounded by `tool_timeout_seconds`
+(120 by default); a slower call returns an error result. Rate limits per request belong in
+the proxy in front of the service.
+
+## Upstream tool checks
+
+The service checks each upstream server's tools against the catalog at startup, every
+`discovery_interval_seconds` and on `SIGHUP`. A tool whose description or schema changed is
+hidden until its owner approves it. If a server's tools can't be checked at all, for example
+because `tools/list` fails, every tool from that server is hidden and denied as
+`server_unverified` until a later check succeeds, so a change can't go unnoticed while checks
+fail. A single tool the catalog can't represent, such as one with an invalid name, is left
+out on its own and doesn't stop the server's other tools being checked.
+
 ## Skills
 
 With a `[skills]` section, the service serves a skill bundle. An agent that has skills assigned
@@ -196,9 +223,12 @@ agent or tool was revoked meanwhile.
 
 Apply a change without a restart by sending `SIGHUP` to the service, for example
 `docker kill --signal HUP <container>` or `kill -HUP <pid>`. The service re-reads its config
-file and applies four things together: `[revoked]`, the policy bundle (checked against
-`policy_bundle_digest`), the tool catalog (checked against `catalog_digest`) and the
-`[skills]` bundle (checked against its digest or trusted keys). The new catalog is checked against the upstream servers before it is used. If anything fails to load
+file and applies these together: `[revoked]`, the policy bundle (checked against
+`policy_bundle_digest`), the tool catalog (checked against `catalog_digest`), the
+`[skills]` bundle (checked against its digest or trusted keys), `[allowlists]`,
+`[identities]` and `[approvers]`. Removing an approver or an agent identity this way takes
+effect on the next request. The new catalog is checked against the upstream servers before
+it is used. If anything fails to load
 or verify, nothing changes and the current policy stays in force. `/ready` reports the last
 result as `policy_reload` (`true`, `false`, or `null` before the first reload). Other settings
 need a restart, and the service logs which changed settings it ignored.
@@ -213,11 +243,15 @@ catalog_digest = "sha256:..."                 # optional: refuse an edited catal
 discovery_interval_seconds = 300              # re-check upstream tools against the catalog
 decision_log = "/var/lib/stateway/decisions.jsonl"
 trace_log = "/var/lib/stateway/trace.jsonl"      # optional
+trace_log_max_bytes = 104857600               # rotate to trace.jsonl.1 past this size
 allowed_hosts = ["stateway.internal:*"]          # MCP DNS-rebinding protection
 approval_timeout_seconds = 300
 max_request_bytes = 65536                     # largest body on any route, /mcp included
 max_concurrent_requests = 100                 # more at once get 503; waiting approvals count
+max_calls_per_agent = 20                      # one agent's calls in flight; more are denied
+tool_timeout_seconds = 120                    # longest upstream tool call
 approvals_db = "/var/lib/stateway/approvals.db"
+approval_retention_days = 30                  # delete decided approvals after this
 
 [servers]
 docs = "https://docs-mcp.internal/mcp"
@@ -257,7 +291,16 @@ header = "authorization"
 subject_claim = "sub"
 tenant_claim = "tenant"                       # optional: bind tokens to tenant_id
 intent_claim = "stateway_intent"              # optional: the token decides the intent
+jwks_max_stale_seconds = 600                  # keep the last keys this long if jwks_url fails
 ```
+
+The service fetches the JWK set from `jwks_url` every 300 seconds. If a fetch fails, the last
+set keeps verifying for up to `jwks_max_stale_seconds` more, so a short outage of the key
+endpoint doesn't lock every caller out. While the endpoint is reachable, a removed key stops
+verifying at the next fetch. Set it to `0` to reject every token as soon as a fetch fails.
+
+`stateway approvals --url` accepts plain `http://` only for this host; use `https://` for a
+remote service, so the approver token isn't sent in clear text.
 
 The container image runs as an unprivileged user, reads its configuration from
 `/etc/stateway/service.toml`, writes to `/var/lib/stateway`, listens on port 8080, and probes

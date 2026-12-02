@@ -52,7 +52,10 @@ class Revocations:
         return None
 
 
-_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
+# Letters, digits and ``._:-``: enough for every registered name, run and call ID and digest.
+# Characters that make up email addresses and base64 (``@ / + =``) are left out, so a caller
+# can't put an address or encoded content into a record as an "identifier".
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 def recordable_identifier(value: str) -> str:

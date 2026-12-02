@@ -1,6 +1,7 @@
 """Shipping decision-log segments and verifying them in object storage."""
 
 import asyncio
+import json
 import threading
 from pathlib import Path
 
@@ -200,3 +201,76 @@ async def test_segments_are_write_once(tmp_path: Path) -> None:
     again = SegmentShipper(log.path, store, name="second")
     assert await again.flush() == 2 and again.status.shipped_sequence == 1
     assert await verify_segments(store) == 2
+
+
+@pytest.mark.asyncio
+async def test_shipping_continues_after_compaction_keeps_more_than_one_read(
+    tmp_path: Path,
+) -> None:
+    """The retained head of a compacted log can be larger than one read window; the shipper
+    must scan past it instead of stalling (it once reported success while shipping nothing)."""
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    store = FileObjectStore(tmp_path / "bucket")
+    shipper = SegmentShipper(log.path, store, name="primary", max_bytes=4096)
+    append(log, 60)
+    assert await shipper.flush() == 60
+    log.compact(shipper.status.shipped_sequence - 40)  # keeps 40 shipped records
+    assert log.path.stat().st_size > 4096
+    append(log, 5)
+    await shipper._attempt()
+    assert shipper.status.last_error is None
+    assert shipper.status.shipped_sequence == 64
+    assert await verify_segments(store) == 65
+
+
+@pytest.mark.asyncio
+async def test_a_lagging_replica_never_stalls_the_primary_after_compaction(
+    tmp_path: Path,
+) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    primary = SegmentShipper(log.path, FileObjectStore(tmp_path / "p"), name="primary")
+    replica = SegmentShipper(
+        log.path, FileObjectStore(tmp_path / "r"), name="replica", max_bytes=2048
+    )
+    primary._max_bytes = 2048
+    append(log, 5)
+    await replica.flush()
+    append(log, 40)
+    await primary.flush()
+    log.compact(min(primary.status.shipped_sequence, replica.status.shipped_sequence))
+    append(log, 3)
+    assert await primary.flush() == 3
+    assert await replica.flush() == 43
+    assert primary.status.shipped_sequence == replica.status.shipped_sequence == 47
+
+
+@pytest.mark.asyncio
+async def test_after_compaction_an_idle_shipper_rebases_its_checkpoint(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    shipper = SegmentShipper(log.path, FileObjectStore(tmp_path / "bucket"), name="primary")
+    append(log, 10)
+    await shipper.flush()
+    log.compact(4)
+    assert await shipper.flush() == 0
+    checkpoint = json.loads(log.path.with_name("decisions.jsonl.ship-primary.json").read_text())
+    assert checkpoint["offset"] == log.path.stat().st_size
+    assert checkpoint["file_id"] == f"{log.path.stat().st_dev}:{log.path.stat().st_ino}"
+    append(log, 1)
+    assert await shipper.flush() == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shipper_that_falls_behind_reports_a_stall(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    shipper = SegmentShipper(log.path, FileObjectStore(tmp_path / "bucket"), name="primary")
+    append(log, 3)
+
+    async def ships_nothing() -> int:
+        return 0
+
+    monkeypatch.setattr(shipper, "ship_once", ships_nothing)
+    await shipper._attempt()
+    assert shipper.status.last_error == "DecisionLogError"
+    assert shipper.status.failures == 1

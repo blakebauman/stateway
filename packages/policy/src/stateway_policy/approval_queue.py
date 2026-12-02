@@ -5,6 +5,10 @@ through the service API or :meth:`ApprovalQueue.resolve`. If the wait times out 
 cancelled, the row becomes ``expired`` and the call is denied. Rows left pending by a
 stopped process are expired at startup, because the agent call that was waiting on them no
 longer exists.
+
+The full call arguments are kept only while a person may still need them: they are removed
+when a row is approved, denied or expired, and :meth:`ApprovalQueue.purge` deletes decided
+rows after a retention period. The decision itself stays in the decision log.
 """
 
 import asyncio
@@ -12,7 +16,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -60,24 +64,39 @@ class ApprovalQueue:
             db.execute(_SCHEMA)
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=5, isolation_level="IMMEDIATE")
+        db = sqlite3.connect(self.path, timeout=5, isolation_level="IMMEDIATE")
+        # Deleted arguments are overwritten on disk, not just unlinked from the b-tree.
+        db.execute("PRAGMA secure_delete = ON")
+        return db
 
-    def _submit(self, request: ApprovalRequest) -> None:
+    def _submit(self, request: ApprovalRequest, max_pending: int | None) -> bool:
+        """Insert a pending row, unless the agent already has ``max_pending`` waiting. The
+        count and the insert are one transaction, so concurrent requests can't exceed it."""
+        limit = -1 if max_pending is None else max_pending
         with closing(self._connect()) as db, db:
-            db.execute(
-                "INSERT INTO approvals (decision_id, created_at, request, status) "
-                "VALUES (?, ?, ?, 'pending')",
-                (
-                    request.decision_id,
-                    datetime.now(UTC).isoformat(),
-                    request.model_dump_json(),
-                ),
+            return (
+                db.execute(
+                    "INSERT INTO approvals (decision_id, created_at, request, status) "
+                    "SELECT ?, ?, ?, 'pending' WHERE ? < 0 OR ("
+                    "SELECT COUNT(*) FROM approvals WHERE status = 'pending' "
+                    "AND json_extract(request, '$.agent_id') = ?) < ?",
+                    (
+                        request.decision_id,
+                        datetime.now(UTC).isoformat(),
+                        request.model_dump_json(),
+                        limit,
+                        request.agent_id,
+                        limit,
+                    ),
+                ).rowcount
+                == 1
             )
 
     def _resolve(self, decision_id: str, status: Status, approver: str, reason: str) -> None:
         with closing(self._connect()) as db, db:
             changed = db.execute(
-                "UPDATE approvals SET status = ?, approver = ?, reason = ?, decided_at = ? "
+                "UPDATE approvals SET status = ?, approver = ?, reason = ?, decided_at = ?, "
+                "request = json_remove(request, '$.arguments') "
                 "WHERE decision_id = ? AND status = 'pending'",
                 (status, approver, reason, datetime.now(UTC).isoformat(), decision_id),
             ).rowcount
@@ -93,6 +112,27 @@ class ApprovalQueue:
         if row is None:
             raise ApprovalConflict(f"Approval {decision_id} is unknown")
         return row[0], row[1], row[2], row[3]
+
+    def _request(self, decision_id: str) -> ApprovalRequest:
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT request FROM approvals WHERE decision_id = ?", (decision_id,)
+            ).fetchone()
+        if row is None:
+            raise ApprovalConflict(f"Approval {decision_id} is unknown")
+        return ApprovalRequest.model_validate(json.loads(row[0]))
+
+    def _purge(self, before: datetime) -> int:
+        with closing(self._connect()) as db:
+            with db:
+                deleted = db.execute(
+                    "DELETE FROM approvals WHERE status != 'pending' AND decided_at < ?",
+                    (before.isoformat(),),
+                ).rowcount
+            # Removed arguments can linger in old write-ahead log frames; checkpoint and
+            # truncate it so they leave the disk too.
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return int(deleted)
 
     def _pending_count(self, agent_id: str) -> int:
         with closing(self._connect()) as db:
@@ -121,12 +161,24 @@ class ApprovalQueue:
         with closing(self._connect()) as db, db:
             return db.execute(
                 "UPDATE approvals SET status = 'expired', approver = 'system', "
-                "reason = 'Expired at startup', decided_at = ? WHERE status = 'pending'",
+                "reason = 'Expired at startup', decided_at = ?, "
+                "request = json_remove(request, '$.arguments') WHERE status = 'pending'",
                 (datetime.now(UTC).isoformat(),),
             ).rowcount
 
-    async def submit(self, request: ApprovalRequest) -> None:
-        await asyncio.to_thread(self._submit, request)
+    async def submit(self, request: ApprovalRequest, *, max_pending: int | None = None) -> bool:
+        """Add a pending approval. Return False, adding nothing, when the agent already has
+        ``max_pending`` approvals waiting."""
+        return await asyncio.to_thread(self._submit, request, max_pending)
+
+    async def request(self, decision_id: str) -> ApprovalRequest:
+        """The stored request. Raises :class:`ApprovalConflict` when it is unknown."""
+        return await asyncio.to_thread(self._request, decision_id)
+
+    async def purge(self, *, older_than: timedelta) -> int:
+        """Delete approved, denied and expired rows decided longer ago than ``older_than``.
+        Return how many were deleted. Pending rows are never deleted."""
+        return await asyncio.to_thread(self._purge, datetime.now(UTC) - older_than)
 
     async def resolve(
         self, decision_id: str, *, approved: bool, approver: str, reason: str
@@ -185,14 +237,13 @@ class QueueApprover:
         self._max_pending = max_pending_per_agent
 
     async def request(self, request: ApprovalRequest) -> ApprovalOutcome:
-        if await self._queue.pending_count(request.agent_id) >= self._max_pending:
+        if not await self._queue.submit(request, max_pending=self._max_pending):
             return ApprovalOutcome(
                 approved=False,
                 approver="system",
                 reason="Too many approvals are already pending for this agent",
                 decided_at=datetime.now(UTC),
             )
-        await self._queue.submit(request)
         deadline = None if self._timeout is None else monotonic() + self._timeout
         try:
             while True:

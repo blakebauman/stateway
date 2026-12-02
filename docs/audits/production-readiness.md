@@ -2,13 +2,26 @@
 
 ## 1. Verdict
 
-**SHIP.** No blocker remains, and all sixteen findings are closed. Every check passes on
-`a33a161`; SR-5 to SR-9 and SR-12 to SR-14 were fixed afterwards. Two fixes depend on how a
-deployment is configured, as listed below.
+**SHIP once `fix/audit-remediation` merges; DON'T SHIP central mode with shipping from `c85ad78`.**
+The 2026-12-01 re-audit found SR-17: with the default `retain_local_records`, decision-log
+shipping stopped for good after the first compaction while `/ready` reported it healthy. That
+is an audit-integrity loss and a blocker; the branch fixes it with regression tests. The other
+new findings are hardening and performance. Five remain open (SR-27, SR-30, SR-31, SR-34 and
+SR-35), as does approver scoping under SR-19. None qualifies under the freeze; SR-30 and SR-35
+wait on a product decision.
 
 ## 2. Remaining risks
 
-No finding remains open. Two fixes depend on how a deployment is configured:
+1. **SR-35:** behind Google Cloud IAP, the reference deployment, the intent can't be bound to
+   the token, so a compromised agent can name its most permissive intent per call.
+2. **SR-19 (rest):** any approver can decide any agent's escalation; self-approval is refused.
+3. **SR-30:** the delegated user is recorded raw in write-once segments, which conflicts with
+   erasure requests.
+4. **SR-27:** one fsync per decision under one lock caps throughput per process.
+5. **SR-31:** upstream results are read whole before the 64 KiB cap, and no redaction is
+   configured.
+
+Earlier, configuration-dependent fixes still apply:
 
 - Binding the intent to the session (SR-8) needs `[auth] intent_claim`, which needs JWT auth.
   Without it, the caller still names the intent on each request, as `SECURITY.md` describes.
@@ -22,8 +35,11 @@ provenance is now verified in CI, and ADR-0001 lists when to revisit it and the 
 
 ## 3. Scope and verification
 
-- **First audit:** 2026-11-30 at `335ac78`. **Latest re-audit:** 2026-11-30 at `a33a161`
-  (`main`), with a clean working tree.
+- **First audit:** 2026-11-30 at `335ac78`. **Re-audit:** 2026-11-30 at `a33a161`.
+  **Latest re-audit:** 2026-12-01 at `c85ad78` (`main`, clean), with fixes on branch
+  `fix/audit-remediation`. SR-17 and SR-18 were reproduced with scripts against `c85ad78`:
+  shipping stalled at record 11999 of 12050 with `last_error` empty, and a decision took 87 ms
+  with 100 registered agents (2.6 ms after the fix).
 - **Commits since the first audit:** `9ed7e43` (invalid calls recorded, hidden-tool schemas
   hidden, upstream tools re-discovered), `8576e17` (approvals, traces and endpoints hardened,
   `SECURITY.md`), `e72e5cf` (SR-1, PR #2), `0bff72b` (SR-3 and SR-4, PR #3), `cc3439a`
@@ -37,6 +53,7 @@ provenance is now verified in CI, and ADR-0001 lists when to revisit it and the 
 | `make format-check` | pass | pass | pass |
 | `make typecheck` | pass | pass | pass |
 | `make test` | pass: 137 passed | pass: 147 passed | pass: 152 passed |
+| `make test` on `c85ad78` / `fix/audit-remediation` | | | pass: 179 / 200 passed |
 | `make release` | pass | pass | pass: 7 wheels, isolated install, `pip check`, import smoke |
 | `make image-check` | pass | pass | pass: image builds, `User` is `stateway` |
 
@@ -97,8 +114,32 @@ and the service logs a warning when it is (SR-13).
 | SR-14 | Developer workflow | Low | `.github/dependabot.yml`; `.github/workflows/audit.yml`; `Makefile` (`audit`) | No automated dependency updates or advisory scanning. | Done: Dependabot proposes weekly updates to `uv.lock`, the SHA-pinned Actions and the digest-pinned Dockerfile images. `make audit` runs `pip-audit` (a locked dev dependency) over every hashed requirement in `uv.lock`, and the audit workflow runs it on every change and weekly. | Local: `make audit` reports no known vulnerabilities across the lockfile; Dependabot's first run is Unverified | **Fixed** | N |
 | SR-15 | Gateway | High | `app.py` `_discover` | The startup tool re-check hid every catalog tool in the service tests, and the change failed lint. That was in uncommitted work at the first audit. | Done: the committed version passes lint and every service test. | Local: `test_service.py::test_hidden_tools_leak_no_schema_and_invalid_calls_are_recorded` | **Fixed** before commit (`9ed7e43`) | N |
 | SR-16 | Code quality | Low | `packages/service/src/stateway_service/app.py` (`ServiceDependencies`) | A docstring followed the wrong field. | Done: the docstring is back under `retain_local_records`. | Local (code) | **Fixed** in `cc3439a` | N |
+| SR-17 | Audit integrity | High | `shipping.py` (`_read_batch`, `_attempt`); `app.py` (`ready`) | After compaction the shipper rescanned only one 8 MiB window from the start; with the default 10,000 retained records it shipped nothing again, reported success, and stopped compaction. | Fixed: checkpoints carry the log file's identity; a replaced file is scanned window by window; a flush that leaves earlier records unshipped is reported as a stall. | Local: `test_shipping.py::test_shipping_continues_after_compaction_keeps_more_than_one_read`, `::test_a_lagging_replica_never_stalls_the_primary_after_compaction`, `::test_after_compaction_an_idle_shipper_rebases_its_checkpoint`, `::test_a_shipper_that_falls_behind_reports_a_stall` | **New; Fixed** on branch | Y |
+| SR-18 | Performance | Medium | `cedar.py` (`CedarEngine.evaluate`) | Cedar re-parsed the whole bundle on every evaluation, on the event loop: 87 ms per decision with 100 agents. | Fixed: one parsed `cedarpy.PolicySet` per policy text, cached. | Local: `test_policy.py::test_policies_are_parsed_once_and_decide_exactly_as_policy_text` | **New; Fixed** on branch | N |
+| SR-19 | Approvals | Medium | `app.py` (`decide_approval`) | The user an agent acts for could approve its own request; approvers aren't scoped to agents or tools. | Self-approval fixed (`403 self_approval`). Scoping open: needs a decision. | Local: `test_service.py::test_the_user_an_agent_acts_for_cannot_approve_its_request` | **New; Partly fixed** | N |
+| SR-20 | Data handling | Medium | `approval_queue.py` | Full call arguments stayed in `approvals.db` forever. | Fixed: arguments removed when a row is decided or expired; decided rows purged after `approval_retention_days`; `secure_delete`; WAL truncated on purge. | Local: `test_approval_queue.py::test_arguments_are_removed_once_decided_and_old_rows_are_purged` | **New; Fixed** on branch | N |
+| SR-21 | Gateway | Medium | `app.py` (`_discover`); `gateway.py`; `catalog.py` | A failed discovery kept every tool of that server usable on its old approval; one invalid tool name failed a whole server; a rejected listing was half-applied. | Fixed: the server's tools are hidden as `server_unverified` until a check succeeds; invalid descriptors are dropped one at a time; listings are checked before any change. | Local: `test_service.py::test_tools_are_hidden_while_their_server_cannot_be_checked`, `test_gateway.py::test_a_rejected_listing_leaves_the_catalog_unchanged`, `::test_an_invalid_upstream_tool_does_not_stop_the_others_being_checked` | **New; Fixed** on branch | N |
+| SR-22 | Hardening | Medium | `app.py`; `approval_queue.py`; `gateway.py` | One agent could hold every connection; the pending-approval cap was check-then-insert; upstream calls had no deadline. | Fixed: `max_calls_per_agent` (denied as `too_many_calls`), atomic cap, `tool_timeout_seconds`. | Local: `test_service.py::test_one_agent_cannot_hold_more_than_its_share_of_calls`, `::test_a_slow_upstream_call_times_out`, `test_approval_queue.py::test_the_pending_cap_holds_under_concurrent_escalations` | **New; Fixed** on branch | N |
+| SR-23 | Operations | Medium | `app.py` (`ready`) | `/ready` stayed 200 when the log refused writes, and didn't show discovery status. | Fixed: `DecisionLog.healthy` gates readiness; `discovery` is reported per server. | Local: `test_service.py::test_ready_reports_a_log_that_refuses_writes` | **New; Fixed** on branch | N |
+| SR-24 | Identity | Medium | `identity.py` (`JwtVerifier`) | Every verification took one lock and a thread hop; one failed JWKS refresh rejected every caller for 30 s. | Fixed: lock-free cache while fresh, one coalesced fetch on expiry, last key set kept for `jwks_max_stale_seconds` only while the endpoint fails. | Local: `test_service.py::test_a_short_key_endpoint_outage_keeps_the_last_keys_for_a_bounded_time`, `::test_removed_keys_expire_and_a_down_endpoint_backs_off` | **New; Fixed** on branch | N |
+| SR-25 | Audit integrity | Low | `decision_log.py` (`_tail`) | The log continued the chain from an edited last record. | Fixed: opening refuses a last record that doesn't hash to itself. | Local: `test_policy.py::test_a_log_whose_last_record_was_edited_is_refused_at_startup` | **New; Fixed** on branch | N |
+| SR-26 | Durability | Low | `decision_log.py`; `shipping.py` (`FileObjectStore`) | No directory fsync when the log was created; file segments published without fsync. | Fixed. `os.fsync` on macOS is still not a full flush (development only). | Local (code) | **New; Fixed** on branch | N |
+| SR-27 | Performance | Low | `decision_log.py` (`append`) | One open, write, fsync and close per record under one lock. | Open: group commit would need an ADR-0007 note; depends on expected decision rates. | Unverified (not measured on the target disk) | **New; Open** | N |
+| SR-28 | Operations | Low | `recorder.py` (`JsonlTraceSink`) | Trace file reopened per event and never rotated. | Fixed: kept open; rotates at `trace_log_max_bytes`. | Local: `test_telemetry.py::test_jsonl_sink_rotates_at_its_size_limit` | **New; Fixed** on branch | N |
+| SR-29 | Data handling | Low | `enforcement.py`; `events.py`; `agent.py` | The identifier alphabet admitted email addresses and base64; some trace fields skipped `safe_identifier`, and a bad one raised after the tool ran. | Fixed: alphabet narrowed to letters, digits and `._:-`; all those fields bounded. | Local: `test_telemetry.py::test_untrusted_identifiers_are_hashed` | **New; Fixed** on branch | N |
+| SR-30 | Data handling | Low | `pdp.py` (`on_behalf_of`) | The delegated user is recorded raw in write-once segments; the reference architecture says pseudonymous. | Open: needs a decision (pseudonymizing breaks delegation patterns and changes `stateway.decision.v1`). | Local (code) | **New; Open** | N |
+| SR-31 | Gateway | Low | `gateway.py` (`McpClientConnection.call_tool`); `app.py` | Upstream results are read whole before truncation; no redaction is configured. | Open. | Local (code) | **New; Open** | N |
+| SR-32 | Operations | Low | `config.py` (`_RELOADED`) | Removing an approver or narrowing an allowlist needed a restart. | Fixed: `[allowlists]`, `[identities]` and `[approvers]` reload on `SIGHUP`. | Local: `test_service.py::test_sighup_applies_allowlists_identities_and_approvers` | **New; Fixed** on branch | N |
+| SR-33 | Secrets | Low | `cli.py` (`_approvals`) | The approver token could be sent over plain HTTP to a remote host. | Fixed: `http://` only for loopback. | Local: `test_service.py::test_approvals_command_calls_the_approver_routes` | **New; Fixed** on branch | N |
+| SR-34 | Supply chain | Low | `.github/workflows` | The image's OS packages aren't scanned. | Open: adding a scanner action is a supply-chain choice. | Local (workflow files) | **New; Open** | N |
+| SR-35 | Policy | Medium | `app.py` (`_intent`); ADR-0008 | Behind IAP, `intent_claim` is unavailable, so the reference deployment can't bind the intent. | Open: needs an ADR (for example a session token issued by stateway). Documented in `SECURITY.md`. | Local (code and ADR) | **New; Open** | N |
 
 ## 6. Production gap list
+
+1. **SR-17**, fixed on `fix/audit-remediation`; closing evidence: the four `test_shipping.py`
+   tests named in its row. Merge before running central mode with `[shipping]`.
+
+Earlier status:
 
 No item qualifies under the freeze. SR-1, the only blocker, is fixed in `e72e5cf` and proven by
 `test_policy.py::test_records_hold_only_declared_inputs_and_identifiers` and

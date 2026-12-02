@@ -30,7 +30,9 @@ TRACE_SCHEMA: Final = "stateway.trace.v1"
 type Identifier = Annotated[str, Field(min_length=1, max_length=128)]
 
 
-_SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
+# The same alphabet as decision records: no ``@ / + =``, so an email address or base64
+# content can't pass as an identifier.
+_SAFE_IDENTIFIER = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
 def safe_identifier(value: str) -> str:

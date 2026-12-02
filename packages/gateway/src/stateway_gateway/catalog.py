@@ -97,7 +97,10 @@ class ToolCatalog:
 
     def discover(self, server: str, descriptors: list[ToolDescriptor]) -> DiscoveryReport:
         """Record what a server offers. New tools are disabled; changed tools keep their
-        state but stop being usable until the owner approves the new description."""
+        state but stop being usable until the owner approves the new description.
+
+        The listing is checked before anything changes, so a rejected listing leaves the
+        catalog exactly as it was."""
         added: list[str] = []
         changed: list[str] = []
         seen: set[str] = set()
@@ -105,6 +108,12 @@ class ToolCatalog:
             if descriptor.name in seen:
                 raise CatalogError(f"Server {server} lists {descriptor.name} twice")
             seen.add(descriptor.name)
+            existing = self._entries.get(descriptor.name)
+            if existing is not None and existing.server != server:
+                raise CatalogError(
+                    f"Tool {descriptor.name} is already provided by server {existing.server}"
+                )
+        for descriptor in descriptors:
             digest = descriptor_digest(descriptor)
             existing = self._entries.get(descriptor.name)
             if existing is None:
@@ -112,10 +121,6 @@ class ToolCatalog:
                     server=server, descriptor=descriptor, digest=digest
                 )
                 added.append(descriptor.name)
-            elif existing.server != server:
-                raise CatalogError(
-                    f"Tool {descriptor.name} is already provided by server {existing.server}"
-                )
             elif existing.digest != digest:
                 self._entries[descriptor.name] = existing.model_copy(
                     update={"descriptor": descriptor, "digest": digest}

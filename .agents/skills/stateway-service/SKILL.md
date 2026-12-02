@@ -34,8 +34,9 @@ into a 500. `stateway serve` passes `max_concurrent_requests` to uvicorn as
 `limit_concurrency`.
 
 `SIGHUP` reloads the policy state: `_reloader` in `config.py` re-reads the config file and
-builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[revoked]`, and
-the `[skills]` bundle checked against its digest or keys), and `_reload` in `app.py`
+builds a `PolicyState` (bundle checked against its pinned digest, catalog, `[revoked]`, the
+`[skills]` bundle checked against its digest or keys, `[allowlists]`, `[identities]` and
+`[approvers]`, with the agent/approver separation checked again), and `_reload` in `app.py`
 re-discovers upstream tools against the new catalog before swapping them all in. A tool call
 reads the served skills bundle once, so a reload never changes it mid-call. Any failure keeps the current state. Add a setting to `_RELOADED` only if swapping it
 at runtime is safe.
@@ -50,8 +51,18 @@ and/or trusted keys) and `app.py` serves `load_skill` itself: listed only for ag
 assigned skills, decided by the `agent:<id>/skills` policy like any call, and refused if
 `SkillBundle.body` finds a changed file. Keep skill loads on the decision path.
 
-`/ready` checks the bundle, a writable decision-log directory and connected upstreams. It reports
-shipping status without gating on it, because shipping fails open. On shutdown the lifespan flushes
+`/ready` checks the bundle, a writable decision-log directory and a healthy log
+(`DecisionLog.healthy`), and connected upstreams. It reports shipping status and per-server
+discovery status without gating on them, because shipping fails open and an unverified
+server's tools are already hidden.
+
+`build_app` limits each agent to `max_calls_per_agent` calls in flight (`call_slot`); a call
+over the limit is denied through `hidden` as `too_many_calls`, so it is still recorded.
+`decide_approval` refuses (`403 self_approval`) when the approver's verified subject or name
+is the request's `on_behalf_of` user. Decided approval rows lose their arguments and are
+purged after `approval_retention_days`. `JwtVerifier` caches the JWK set itself (create the
+`PyJWKClient` with `cache_jwk_set=False`), reads it without a lock while fresh, and serves the
+last set for at most `jwks_max_stale_seconds` while the endpoint fails. On shutdown the lifespan flushes
 every shipper and compacts shipped records. The optional replica is off unless
 `STATEWAY_DECISION_LOG_REPLICA` is set, and needs a `[shipping]` section. `store_from_url` in
 `storage.py` chooses file or S3-compatible storage.

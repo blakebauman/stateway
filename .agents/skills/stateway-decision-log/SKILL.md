@@ -13,7 +13,10 @@ append after the effect, buffer it, or make it best effort.
 Appends are all-or-nothing. `_write_durably` completes short writes or truncates back to the
 starting size; if that rollback fails, the log refuses every later write until restart, because a
 record must never chain onto a partial one. At startup `_tail` trims bytes after the last
-newline, since a partial line was never acknowledged.
+newline, since a partial line was never acknowledged, and refuses to open a log whose last
+record doesn't hash to its own `hash`, so a new record never chains onto an edited one. The
+first append to a new file also fsyncs its directory. `healthy` is false once the log is closed
+or poisoned; the service's `/ready` reports it.
 
 One writer owns a log. `DecisionLog` takes an exclusive `flock` on `<log>.lock` (not the log
 itself, which compaction replaces) and holds it until `close()`. Tests that reopen a log must
@@ -37,7 +40,13 @@ keep the slow copy (`_write_compacted`) outside it.
 `SegmentShipper` in `shipping.py` runs after the decision and fails open: an unavailable store
 delays segments but never blocks a call. Segments are exact byte copies named
 `<prefix>/<log_id>/<first>-<last>.jsonl`, and each destination keeps its own checkpoint in
-`<log>.ship-<name>.json`, so the replica never holds back the primary. A crash between upload and
+`<log>.ship-<name>.json`, so the replica never holds back the primary. The checkpoint's byte
+offset is a hint valid only for the file it names (`file_id`, the device and inode): after
+compaction replaces the file, `_read_batch` scans from the start in `max_bytes` windows past
+records already shipped, however large the retained head is, and saves a checkpoint for the
+new file even when nothing is new. `_attempt` reports a stall (a `DecisionLogError` in
+`status.last_error`) when records written before a flush are still unshipped after it, so
+`/ready` shows a destination that stops making progress. A crash between upload and
 checkpoint can produce overlapping segments. Segments are write-once: `_ship_once` uses
 `ObjectStore.put_new`, accepts an existing identical object as shipped and refuses a different
 one. Stores must keep the create atomic (`os.link` for files, `If-None-Match: *` for S3).

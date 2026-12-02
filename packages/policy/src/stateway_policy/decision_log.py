@@ -25,6 +25,7 @@ __all__ = [
     "DecisionLogError",
     "DecisionRecord",
     "acknowledged_lines",
+    "fsync_directory",
     "read_decisions",
     "verify_decision_lines",
     "verify_decision_log",
@@ -146,6 +147,7 @@ class DecisionLog:
         If the append cannot be undone, the log refuses further writes: a later record
         must never chain onto a partial or unacknowledged one.
         """
+        created = not self.path.exists()
         try:
             descriptor = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         except OSError as error:
@@ -155,6 +157,9 @@ class DecisionLog:
             try:
                 _write_all(descriptor, data)
                 os.fsync(descriptor)
+                if created:
+                    # A new file's name is durable only once its directory is fsynced.
+                    fsync_directory(self.path.parent)
             except OSError as error:
                 try:
                     os.ftruncate(descriptor, start)
@@ -177,10 +182,13 @@ class DecisionLog:
                 os.fsync(stream.fileno())
 
     def _tail(self) -> tuple[int, str]:
+        """Where the chain continues. The last record must hash to its own ``hash``, so a
+        new record never chains onto an edited one."""
         if not self.path.exists():
             return 0, GENESIS_HASH
         self._trim_unacknowledged_tail()
         sequence, last_hash = 0, GENESIS_HASH
+        last: str | None = None
         with self.path.open(encoding="utf-8") as stream:
             for line in stream:
                 entry = _parse(line)
@@ -188,7 +196,20 @@ class DecisionLog:
                     sequence, last_hash = entry.sequence, entry.prev_hash
                 else:
                     sequence, last_hash = entry.sequence + 1, entry.hash
+                    last = line
+        if last is not None and _digest(json.loads(last)) != last_hash:
+            raise DecisionLogError("The last decision record was modified; verify the log")
         return sequence, last_hash
+
+    @property
+    def healthy(self) -> bool:
+        """Whether appends can succeed: the log is open and no failed write poisoned it."""
+        return self._owner is not None and not self._poisoned
+
+    @property
+    def next_sequence(self) -> int:
+        """The sequence number the next record will get."""
+        return self._sequence
 
     def compact(self, through_sequence: int) -> int:
         """Remove records up to and including ``through_sequence``. Return how many.
@@ -260,11 +281,7 @@ class DecisionLog:
         finally:
             os.close(descriptor)
         os.replace(temporary, self.path)
-        directory = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        fsync_directory(self.path.parent)
 
     def _require_open(self) -> None:
         if self._owner is None:
@@ -298,6 +315,15 @@ class DecisionLog:
             self._sequence += 1
             self._last_hash = record.hash
             return record
+
+
+def fsync_directory(path: Path) -> None:
+    """Make a file created or renamed in ``path`` durable."""
+    directory = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _write_all(descriptor: int, data: bytes) -> None:

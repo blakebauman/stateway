@@ -7,6 +7,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
+import cedarpy
 import jsonschema
 import pytest
 from hypothesis import given, settings
@@ -17,6 +18,7 @@ from stateway_policy import (
     AllowedPrefixes,
     ApprovalOutcome,
     ApprovalRequest,
+    CedarEngine,
     DecisionLog,
     DecisionLogError,
     DecisionRequest,
@@ -44,6 +46,7 @@ from stateway_policy import (
     save_bundle,
     verify_decision_log,
 )
+from stateway_policy.cedar import _parsed
 
 FIXTURES = Path(__file__).parent / "fixtures"
 DOCS = Path(__file__).parents[1] / "docs"
@@ -119,6 +122,44 @@ def ask(pdp: PolicyDecisionPoint, tool: str, intent: str, **inputs: str | int) -
 )
 def test_decisions(tool: str, intent: str, inputs: dict[str, str | int], code: str) -> None:
     assert ask(PolicyDecisionPoint(compile_bundle(snapshot())), tool, intent, **inputs) == code
+
+
+def test_policies_are_parsed_once_and_decide_exactly_as_policy_text() -> None:
+    """The engine reuses a parsed policy set per bundle. It must give the same results,
+    reasons and errors as evaluating the policy text, and parse each text only once."""
+    bundle = compile_bundle(snapshot())
+    engine = CedarEngine()
+    cases = [
+        ("read_doc", {"path": "docs/a.md"}, "answer"),
+        ("read_doc", {"path": "docs/.env"}, "answer"),
+        ("write_doc", {"path": "src/a.py"}, "edit"),
+        ("write_doc", {"path": "docs/a.md"}, "edit"),
+        ("refund", {"amount": 101}, "refunds"),
+        ("refund", {"amount": "wrong type"}, "refunds"),
+    ]
+    for policies in (bundle.policies, bundle.approval_policies):
+        engine.evaluate(policies, EngineRequest("docs", "read_doc", {"intent": "answer"}))
+        misses = _parsed.cache_info().misses
+        for tool, inputs, intent in cases:
+            context = {"intent": intent, "risk_tier": "low", "input": inputs, "input_folded": {}}
+            parsed = engine.evaluate(policies, EngineRequest("docs", tool, context))
+            text = cedarpy.is_authorized(
+                {
+                    "principal": {"type": "Agent", "id": "docs"},
+                    "action": {"type": "Action", "id": tool},
+                    "resource": {"type": "Tool", "id": tool},
+                    "context": context,
+                },
+                policies,
+                [],
+            )
+            ids = text.diagnostics.id_annotations_by_reason
+            assert parsed.allowed == text.allowed
+            assert parsed.policy_ids == tuple(
+                sorted(ids.get(r, r) for r in text.diagnostics.reasons)
+            )
+            assert len(parsed.errors) == len(text.diagnostics.errors)
+        assert _parsed.cache_info().misses == misses
 
 
 def test_unregistered_agent_and_policy_ids_explain_the_outcome() -> None:
@@ -399,6 +440,22 @@ def test_partial_last_line_from_a_crash_is_trimmed_at_startup(tmp_path: Path) ->
     )
     log.append(request, pdp.decide(request), final_outcome="allow")
     assert verify_decision_log(path) == 3
+
+
+def test_a_log_whose_last_record_was_edited_is_refused_at_startup(tmp_path: Path) -> None:
+    path = _log_with(tmp_path, 2)
+    lines = path.read_text().splitlines()
+    lines[-1] = lines[-1].replace('"final_outcome":"allow"', '"final_outcome":"deny"')
+    path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(DecisionLogError, match="modified"):
+        DecisionLog(path)
+
+
+def test_health_reflects_a_closed_log(tmp_path: Path) -> None:
+    log = DecisionLog(tmp_path / "decisions.jsonl")
+    assert log.healthy and log.next_sequence == 0
+    log.close()
+    assert not log.healthy
 
 
 def hardened() -> PolicyDecisionPoint:

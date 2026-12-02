@@ -694,9 +694,11 @@ async def test_removed_keys_expire_and_a_down_endpoint_backs_off() -> None:
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
     client = _FakeJwks(
-        [public | {"kid": "k1"}], cache_keys=False, lifespan=0.01, cooldown_duration=0
+        [public | {"kid": "k1"}], cache_keys=False, cache_jwk_set=False, cooldown_duration=0
     )
-    verifier = JwtVerifier(client, audience="svc", issuer="iss")
+    verifier = JwtVerifier(
+        client, audience="svc", issuer="iss", refresh_seconds=0.01, max_stale_seconds=0
+    )
     claims = {"sub": "svc:docs", "aud": "svc", "iss": "iss", "exp": int(time.time()) + 60}
     bearer = {"authorization": "Bearer " + jwt.encode(claims, key, "RS256", {"kid": "k1"})}
     assert await verifier.verify(bearer) == Caller("svc:docs")
@@ -710,6 +712,28 @@ async def test_removed_keys_expire_and_a_down_endpoint_backs_off() -> None:
     for _ in range(5):
         assert await verifier.verify(bearer) is None
     assert client.fetches == fetches  # backing off: no fetch per request
+
+
+@pytest.mark.asyncio
+async def test_a_short_key_endpoint_outage_keeps_the_last_keys_for_a_bounded_time() -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    client = _FakeJwks(
+        [public | {"kid": "k1"}], cache_keys=False, cache_jwk_set=False, cooldown_duration=0
+    )
+    verifier = JwtVerifier(
+        client, audience="svc", issuer="iss", refresh_seconds=0.05, max_stale_seconds=0.2
+    )
+    claims = {"sub": "svc:docs", "aud": "svc", "iss": "iss", "exp": int(time.time()) + 60}
+    bearer = {"authorization": "Bearer " + jwt.encode(claims, key, "RS256", {"kid": "k1"})}
+    results = await asyncio.gather(*(verifier.verify(bearer) for _ in range(20)))
+    assert results == [Caller("svc:docs")] * 20
+    assert client.fetches == 1  # concurrent and fresh lookups share one fetch
+    client.down = True
+    await asyncio.sleep(0.1)
+    assert await verifier.verify(bearer) == Caller("svc:docs")  # stale, within the bound
+    await asyncio.sleep(0.25)
+    assert await verifier.verify(bearer) is None  # past the bound: fail closed
 
 
 def test_endpoint_urls_must_use_https() -> None:
@@ -1169,14 +1193,194 @@ def test_approvals_command_calls_the_approver_routes(
     assert cli.main(["approvals", "list"]) == 2, "no token, no request"
     assert sent == []
     monkeypatch.setenv("STATEWAY_TOKEN", "approver-token")
-    assert cli.main(["approvals", "--url", "http://svc:8080", "list"]) == 0
+    assert cli.main(["approvals", "--url", "http://svc:8080", "list"]) == 2, "clear text"
+    assert sent == []
+    assert cli.main(["approvals", "--url", "https://svc:8080", "list"]) == 0
     assert cli.main(["approvals", "approve", "dec_1", "--reason", "Looks right"]) == 0
     assert cli.main(["approvals", "deny", "gone", "--reason", "Too late"]) == 1
     listed, approved, denied = sent
-    assert listed.full_url == "http://svc:8080/v1/approvals" and listed.get_method() == "GET"
+    assert listed.full_url == "https://svc:8080/v1/approvals" and listed.get_method() == "GET"
     assert listed.get_header("Authorization") == "Bearer approver-token"
     assert approved.full_url.endswith("/v1/approvals/dec_1")
     assert json.loads(cast(bytes, approved.data)) == {"approved": True, "reason": "Looks right"}
     assert json.loads(cast(bytes, denied.data))["approved"] is False
     assert "409" in capsys.readouterr().err
     assert cli.main(["approvals", "--url", "file:///etc/passwd", "list"]) == 2
+
+
+async def _pending_decision(http: httpx2.AsyncClient, approver: dict[str, str]) -> str:
+    for _ in range(300):
+        if pending := (await http.get("/v1/approvals", headers=approver)).json()["pending"]:
+            decision_id: str = pending[0]["decision_id"]
+            return decision_id
+        await asyncio.sleep(0.01)
+    raise AssertionError("no pending approval appeared")
+
+
+@pytest.mark.asyncio
+async def test_the_user_an_agent_acts_for_cannot_approve_its_request(tmp_path: Path) -> None:
+    key, keys = _keys()
+    now = int(time.time())
+
+    def bearer(**claims: object) -> dict[str, str]:
+        base = {"aud": "doris-test", "iss": "https://idp.example", "exp": now + 60}
+        signed = jwt.encode(base | claims, key, algorithm="RS256", headers={"kid": "k1"})
+        return {"authorization": f"Bearer {signed}"}
+
+    service = replace(
+        await approval_deps(tmp_path, {}),
+        verifier=JwtVerifier(keys, audience="doris-test", issuer="https://idp.example"),
+        approvers={"dana@example.com": "Dana", "user:lead": "Lead"},
+    )
+    agent = bearer(sub="dana@example.com", act={"sub": "svc:docs"})
+    dana, lead = bearer(sub="dana@example.com"), bearer(sub="user:lead")
+    body = {"tool": "write_doc", "intent": "edit", "inputs": {"path": "docs/a.md"}}
+    verdict = {"approved": True, "reason": "looks fine"}
+    async with running(service, {}) as http:
+        call = asyncio.create_task(http.post("/v1/decisions", json=body, headers=agent))
+        decision_id = await _pending_decision(http, lead)
+        own = await http.post(f"/v1/approvals/{decision_id}", json=verdict, headers=dana)
+        other = await http.post(f"/v1/approvals/{decision_id}", json=verdict, headers=lead)
+        result = (await call).json()
+    assert own.status_code == 403 and own.json() == {"error": "self_approval"}
+    assert other.status_code == 200 and result["final_outcome"] == "allow"
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.approval is not None and record.approval.approver == "Lead"
+
+
+@pytest.mark.asyncio
+async def test_one_agent_cannot_hold_more_than_its_share_of_calls(tmp_path: Path) -> None:
+    service = replace(await approval_deps(tmp_path, {}), max_calls_per_agent=1)
+    agent = {"authorization": f"Bearer {TOKEN}"}
+    approver = {"authorization": f"Bearer {APPROVER_TOKEN}"}
+    waiting = {"tool": "write_doc", "intent": "edit", "inputs": {"path": "docs/a.md"}}
+    quick = {"tool": "read_doc", "intent": "edit", "inputs": {"path": "docs/a.md"}}
+    async with running(service, agent) as http:
+        held = asyncio.create_task(http.post("/v1/decisions", json=waiting))
+        decision_id = await _pending_decision(http, approver)
+        refused = (await http.post("/v1/decisions", json=quick)).json()
+        await http.post(
+            f"/v1/approvals/{decision_id}",
+            json={"approved": True, "reason": "ok"},
+            headers=approver,
+        )
+        assert (await held).json()["final_outcome"] == "allow"
+        after = (await http.post("/v1/decisions", json=quick)).json()
+    assert refused["final_outcome"] == "deny"
+    assert refused["decision"]["reason_code"] == "too_many_calls"
+    assert after["final_outcome"] == "allow"
+    codes = [r.decision.reason_code for r in read_decisions(tmp_path / "decisions.jsonl")]
+    assert sorted(codes) == ["approval_required", "permitted", "too_many_calls"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_upstream_call_times_out(tmp_path: Path) -> None:
+    server = MCPServer("docs")
+
+    @server.tool()
+    async def read_doc(path: str) -> str:
+        """Read."""
+        await asyncio.sleep(5)
+        return "too late"
+
+    @server.tool()
+    def write_doc(path: str, content: str) -> str:
+        """Write."""
+        return "written"
+
+    base = await deps(tmp_path, {}, MemoryTraceSink())
+    service = replace(
+        base,
+        upstreams={"docs": server},
+        catalog=await approved_catalog(server),
+        tool_timeout_seconds=0.1,
+    )
+    headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "answer"}
+    async with running(service, headers) as http, mcp_session(http) as session:
+        result = await session.call_tool("read_doc", {"path": "docs/a.md"})
+    assert result.is_error
+    assert isinstance(result.content[0], TextContent)
+    assert result.content[0].text == "Tool call timed out"
+
+
+@pytest.mark.asyncio
+async def test_tools_are_hidden_while_their_server_cannot_be_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failing discovery used to leave every tool usable on its last approval."""
+    service = replace(
+        await deps(tmp_path, {"docs/a.md": "hello"}, MemoryTraceSink()),
+        discovery_interval_seconds=0.02,
+    )
+    headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "answer"}
+    real = McpClientConnection.list_tools
+
+    async def fails(self: McpClientConnection) -> list[ToolDescriptor]:
+        raise RuntimeError("upstream refused tools/list")
+
+    async def ready(http: httpx2.AsyncClient, verified: bool) -> None:
+        for _ in range(200):
+            if (await http.get("/ready")).json()["discovery"] == {"docs": verified}:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("discovery status never changed")
+
+    async with running(service, headers) as http:
+        await ready(http, True)
+        monkeypatch.setattr(McpClientConnection, "list_tools", fails)
+        await ready(http, False)
+        async with mcp_session(http) as session:
+            hidden = await session.call_tool("read_doc", {"path": "docs/a.md"})
+            listed = await session.list_tools()
+        assert (await http.get("/ready")).status_code == 200
+        monkeypatch.setattr(McpClientConnection, "list_tools", real)
+        await ready(http, True)
+        async with mcp_session(http) as session:
+            visible = await session.call_tool("read_doc", {"path": "docs/a.md"})
+    assert hidden.is_error and not listed.tools
+    assert not visible.is_error
+    codes = [r.decision.reason_code for r in read_decisions(tmp_path / "decisions.jsonl")]
+    assert codes == ["server_unverified", "permitted"]
+
+
+@pytest.mark.asyncio
+async def test_ready_reports_a_log_that_refuses_writes(tmp_path: Path) -> None:
+    service = await deps(tmp_path, {}, MemoryTraceSink())
+    async with running(service, {}) as http:
+        assert (await http.get("/ready")).status_code == 200
+        service.enforcer.log._poisoned = True
+        ready = await http.get("/ready")
+    assert ready.status_code == 503
+    assert ready.json()["checks"]["decision_log_writable"] is False
+
+
+@pytest.mark.asyncio
+async def test_sighup_applies_allowlists_identities_and_approvers(tmp_path: Path) -> None:
+    path, config_text = _reloadable_service(tmp_path)
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
+    service = dependencies(load_config(path), env, config_path=path)
+    headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "answer"}
+    async with running(service, headers) as http:
+        async with mcp_session(http) as session:
+            before = [tool.name for tool in (await session.list_tools()).tools]
+        path.write_text(config_text.replace('docs = ["read_doc"]', "docs = []"))
+        assert await _reload_outcome(http, None) is True
+        async with mcp_session(http) as session:
+            after = [tool.name for tool in (await session.list_tools()).tools]
+        path.write_text(config_text.replace('"svc:docs" = "docs"', ""))
+        os.kill(os.getpid(), signal.SIGHUP)
+        body = {"tool": "read_doc", "intent": "answer", "inputs": {"path": "a"}}
+        for _ in range(200):
+            status = (await http.post("/v1/decisions", json=body)).status_code
+            if status == 401:
+                break
+            await asyncio.sleep(0.01)
+    assert before == ["read_doc"] and after == []
+    assert status == 401  # the removed identity no longer authenticates
+
+
+def test_per_agent_limit_must_fit_the_service_limit(tmp_path: Path) -> None:
+    with pytest.raises(ValidationError, match="max_calls_per_agent"):
+        ServiceConfig.model_validate(
+            _minimal_config(tmp_path) | {"max_concurrent_requests": 10, "max_calls_per_agent": 11}
+        )

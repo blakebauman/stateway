@@ -192,7 +192,7 @@ class Agent:
                 agent_id=config.agent_id,
                 agent_version=config.agent_version,
                 model=config.model,
-                intent=session.intent,
+                intent=safe_identifier(session.intent),
                 policy_bundle_digest=config.policy_bundle_digest,
                 skill_bundle_digest=self._skills.digest if self._skills is not None else None,
                 skill_bundle_key_id=self._skills.signature.key_id
@@ -224,7 +224,7 @@ class Agent:
                     input_tokens=response.usage.input_tokens,
                     output_tokens=response.usage.output_tokens,
                     duration_ms=int((time.monotonic() - started) * 1000),
-                    finish_reason=response.finish_reason[:128] or "unknown",
+                    finish_reason=safe_identifier(response.finish_reason or "unknown"),
                 )
             )
             messages.append(response.message)
@@ -311,7 +311,7 @@ class Agent:
                 self._telemetry.emit(
                     SkillLoaded(
                         run_id=safe_identifier(session.run_id),
-                        tenant_id=session.tenant_id,
+                        tenant_id=safe_identifier(session.tenant_id),
                         turn=turn,
                         skill=entry.name,
                         skill_version=entry.version,
@@ -321,14 +321,16 @@ class Agent:
         self._telemetry.emit(
             ToolCallTraced(
                 run_id=safe_identifier(session.run_id),
-                tenant_id=session.tenant_id,
+                tenant_id=safe_identifier(session.tenant_id),
                 turn=turn,
                 call_id=safe_identifier(call.id),
                 tool=safe_identifier(call.name),
-                decision_id=verdict.decision_id,
+                # In central mode these come from the service's reply: bound them like any
+                # value this process didn't produce, so a trace event can always be built.
+                decision_id=safe_identifier(verdict.decision_id),
                 outcome=verdict.outcome,
-                reason_code=verdict.reason_code,
-                policy_ids=verdict.policy_ids,
+                reason_code=safe_identifier(verdict.reason_code),
+                policy_ids=tuple(policy_id[:256] for policy_id in verdict.policy_ids),
                 executed=executed,
                 is_error=tool_result.is_error,
                 duration_ms=int((time.monotonic() - started) * 1000),
