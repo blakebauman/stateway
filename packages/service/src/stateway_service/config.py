@@ -6,6 +6,7 @@ import os
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -96,6 +97,9 @@ class AuthConfig(BaseModel):
     intent_claim: str | None = None
     """When set, the session intent comes from this token claim, and a request that names a
     different intent is denied. Requires ``mode = "jwt"``."""
+    jwks_max_stale_seconds: float = Field(default=600, ge=0, le=86_400)
+    """How long the last fetched JWK set keeps verifying while ``jwks_url`` is failing, past
+    its 300-second refresh. ``0`` rejects every token as soon as a refresh fails."""
     # The name of the environment variable that holds token hashes, not a secret.
     token_hashes_env: str = "STATEWAY_SERVICE_TOKEN_HASHES"  # noqa: S105
 
@@ -145,13 +149,26 @@ class ServiceConfig(BaseModel):
     """Largest request body accepted on any route, including ``/mcp``."""
     max_concurrent_requests: int = Field(default=100, ge=1, le=10_000)
     """Connections and requests served at once; more get 503. Waiting approvals count."""
+    max_calls_per_agent: int | None = Field(default=20, ge=1, le=10_000)
+    """Tool calls and decisions one agent may have in flight at once. More are denied and
+    recorded as ``too_many_calls``, so one agent can't take every connection. Must not
+    exceed ``max_concurrent_requests``; unset it to turn the limit off."""
+    tool_timeout_seconds: float = Field(default=120, gt=0)
+    """Longest an upstream tool call may run before it becomes an error result."""
     decision_log: Path
     trace_log: Path | None = None
+    trace_log_max_bytes: int | None = Field(default=100 * 1024 * 1024, ge=4096)
+    """Rotate ``trace_log`` to ``<name>.1`` when it would pass this size. Unset to never
+    rotate."""
     host: str = "127.0.0.1"
     port: int = Field(default=8080, ge=1, le=65535)
     allowed_hosts: tuple[str, ...] = ("127.0.0.1:*", "localhost:*")
     allowed_origins: tuple[str, ...] = ()
     approval_timeout_seconds: float = Field(default=300, gt=0)
+    approval_retention_days: float | None = Field(default=30, ge=0)
+    """Days to keep decided approvals in ``approvals_db``. Their arguments are removed as
+    soon as they are decided; the decision itself stays in the decision log. Unset to keep
+    them."""
     servers: dict[str, str] = Field(default_factory=dict)
     allowlists: dict[str, tuple[str, ...]] = Field(default_factory=dict)
     identities: dict[str, str] = Field(default_factory=dict)
@@ -162,9 +179,28 @@ class ServiceConfig(BaseModel):
     skills: SkillsConfig | None = None
     auth: AuthConfig
 
+    @model_validator(mode="after")
+    def _per_agent_limit_fits(self) -> ServiceConfig:
+        if (
+            self.max_calls_per_agent is not None
+            and self.max_calls_per_agent > self.max_concurrent_requests
+        ):
+            raise ValueError("max_calls_per_agent must not exceed max_concurrent_requests")
+        return self
+
 
 _RELOADED = frozenset(
-    {"policy_bundle", "policy_bundle_digest", "catalog", "catalog_digest", "revoked", "skills"}
+    {
+        "policy_bundle",
+        "policy_bundle_digest",
+        "catalog",
+        "catalog_digest",
+        "revoked",
+        "skills",
+        "allowlists",
+        "identities",
+        "approvers",
+    }
 )
 """Settings a ``SIGHUP`` applies. Any other change needs a restart."""
 
@@ -220,9 +256,9 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
     if auth.jwks_file is not None:
         keys = PyJWKSet.from_json(auth.jwks_file.read_text(encoding="utf-8"))
     else:
-        # Keys are looked up through the JWK set cache, which expires, so a key the identity
-        # provider removes stops verifying within ``lifespan`` seconds.
-        keys = PyJWKClient(auth.jwks_url or "", cache_keys=False, lifespan=300, timeout=5)
+        # The verifier caches the key set for 300 seconds, so a key the identity provider
+        # removes stops verifying within that time while its endpoint is reachable.
+        keys = PyJWKClient(auth.jwks_url or "", cache_keys=False, cache_jwk_set=False, timeout=5)
     return JwtVerifier(
         keys,
         audience=auth.audience,
@@ -231,6 +267,8 @@ def _verifier(auth: AuthConfig, environ: Mapping[str, str], tenant_id: str) -> I
         subject_claim=auth.subject_claim,
         required_claims={auth.tenant_claim: tenant_id} if auth.tenant_claim else None,
         intent_claim=auth.intent_claim,
+        refresh_seconds=300,
+        max_stale_seconds=auth.jwks_max_stale_seconds,
     )
 
 
@@ -244,12 +282,12 @@ def dependencies(
     its policy bundle, tool catalog, ``[revoked]`` and ``[skills]`` without a restart."""
     env = os.environ if environ is None else environ
     state = _policy_state(config)
-    if overlap := set(config.identities) & set(config.approvers):
-        raise ConfigurationError(f"Subjects cannot be both agents and approvers: {sorted(overlap)}")
-    if config.approvers and config.approvals_db is None:
-        raise ConfigurationError("approvers need approvals_db")
     queue = ApprovalQueue(config.approvals_db) if config.approvals_db is not None else None
-    sinks: list[TraceSink] = [JsonlTraceSink(config.trace_log)] if config.trace_log else []
+    sinks: list[TraceSink] = (
+        [JsonlTraceSink(config.trace_log, max_bytes=config.trace_log_max_bytes)]
+        if config.trace_log
+        else []
+    )
     shippers = _shippers(config, env)
     verifier = _verifier(config.auth, env, config.tenant_id)
     skills = _skill_bundle(config.skills) if config.skills is not None else None
@@ -268,6 +306,11 @@ def dependencies(
         ),
         catalog=state.catalog,
         reload=_reloader(config_path, config) if config_path is not None else None,
+        max_calls_per_agent=config.max_calls_per_agent,
+        tool_timeout_seconds=config.tool_timeout_seconds,
+        approval_retention=timedelta(days=config.approval_retention_days)
+        if config.approval_retention_days is not None
+        else None,
         discovery_interval_seconds=config.discovery_interval_seconds,
         max_request_bytes=config.max_request_bytes,
         require_bound_intent=config.auth.intent_claim is not None,
@@ -305,6 +348,10 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
     unknown = set(config.identities.values()) - {a.agent_id for a in bundle.registry.agents}
     if unknown:
         raise ConfigurationError(f"Identities map to unregistered agents: {sorted(unknown)}")
+    if overlap := set(config.identities) & set(config.approvers):
+        raise ConfigurationError(f"Subjects cannot be both agents and approvers: {sorted(overlap)}")
+    if config.approvers and config.approvals_db is None:
+        raise ConfigurationError("approvers need approvals_db")
     return PolicyState(
         pdp=PolicyDecisionPoint(bundle),
         catalog=_load_catalog(config),
@@ -312,6 +359,9 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
             agents=frozenset(config.revoked.agents), tools=frozenset(config.revoked.tools)
         ),
         skills=_skill_bundle(config.skills) if config.skills is not None else None,
+        allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
+        identities=IdentityMap(config.identities),
+        approvers=dict(config.approvers),
     )
 
 

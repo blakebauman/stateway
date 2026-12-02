@@ -20,17 +20,23 @@ stateway puts a policy enforcement point in front of every agent tool call:
 - **Verified callers.** In central mode, the agent always comes from a verified credential:
   a JWT from an identity-aware proxy, or a hashed static token. RFC 8693 `act` delegation
   supplies the user an agent acts for. Approvers are a separate identity set and cannot be
-  agents.
+  agents, and the user an agent acts for can't approve that agent's request.
 - **Governed tools.** New tools are disabled by default. A changed description or schema
   hides the tool until its owner approves it again, and the service re-checks its upstream
-  servers at startup and periodically.
+  servers at startup and periodically. While a server's tools can't be checked, they are
+  hidden.
 - **Signed skills.** Skill bundles are pinned by digest and can be required to carry an
   Ed25519 signature from a trusted key.
 - **Content stays out of traces.** Traces exclude prompts, model output and tool content.
-  Identifiers the model or a caller supplies are hashed unless they look like identifiers.
+  Identifiers the model or a caller supplies are hashed unless they look like identifiers
+  (letters, digits and `._:-`), so an email address or base64 text is hashed too. Approval
+  requests hold the full call arguments only until they are decided.
 
 ## Known limitations
 
+- **Behind Google Cloud IAP, the intent can't be bound to the token.** IAP assertions carry no
+  custom claims, so `intent_claim` and `act` delegation aren't available there, and the
+  limitation below applies.
 - **Without `intent_claim`, the caller chooses the intent.** Through the central service, the
   caller sends the session intent with each request. It is checked against the agent's
   declared intents, but a compromised agent could switch to its most permissive one. Set

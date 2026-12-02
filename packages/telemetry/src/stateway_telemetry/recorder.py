@@ -6,7 +6,7 @@ import os
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import BinaryIO, Protocol
 
 from opentelemetry import trace
 from opentelemetry.util.types import AttributeValue
@@ -42,16 +42,43 @@ def encode(event: TraceEvent) -> str:
 
 
 class JsonlTraceSink:
-    """Append one JSON object per line. Traces are best-effort, so there is no fsync."""
+    """Append one JSON object per line. Traces are best-effort, so there is no fsync.
 
-    def __init__(self, path: Path) -> None:
+    The file stays open between events. With ``max_bytes``, a file that would grow past it
+    is renamed to ``<name>.1``, replacing an older one, and a new file is started, so traces
+    use at most about twice ``max_bytes`` of disk.
+    """
+
+    def __init__(self, path: Path, *, max_bytes: int | None = None) -> None:
         self.path = path
+        self._max = max_bytes
+        self._stream: BinaryIO | None = None
+        self._size = 0
         path.parent.mkdir(parents=True, exist_ok=True)
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        self._open()
+
+    def _open(self) -> BinaryIO:
+        if self._stream is None:
+            descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            self._size = os.fstat(descriptor).st_size
+            self._stream = os.fdopen(descriptor, "ab")
+        return self._stream
 
     def write(self, event: TraceEvent) -> None:
-        with self.path.open("a", encoding="utf-8") as stream:
-            stream.write(encode(event) + "\n")
+        line = (encode(event) + "\n").encode()
+        stream = self._open()
+        if self._max is not None and self._size and self._size + len(line) > self._max:
+            self.close()
+            os.replace(self.path, self.path.with_name(self.path.name + ".1"))
+            stream = self._open()
+        stream.write(line)
+        stream.flush()
+        self._size += len(line)
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._stream.close()
+            self._stream = None
 
 
 class MemoryTraceSink:

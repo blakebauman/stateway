@@ -20,9 +20,10 @@ import json
 import logging
 import os
 import signal
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from time import monotonic
 from typing import Any
 
@@ -67,6 +68,7 @@ _log = logging.getLogger(__name__)
 _PUBLIC = frozenset({"/health", "/ready"})
 _AGENT_KEY = "stateway_agent"
 _APPROVER_KEY = "stateway_approver"
+_APPROVER_SUBJECT_KEY = "stateway_approver_subject"
 _USER_KEY = "stateway_on_behalf_of"
 _INTENT_KEY = "stateway_intent"
 _APPROVER_PATHS = ("/v1/approvals",)
@@ -90,12 +92,24 @@ class DecisionApiRequest(BaseModel):
 @dataclass(frozen=True, slots=True)
 class PolicyState:
     """What a reload replaces: the decision point, the tool catalog, the revocations and the
-    served skill bundle."""
+    served skill bundle, and, when set, the allowlists, agent identities and approvers."""
 
     pdp: PolicyDecisionPoint
     catalog: ToolCatalog
     revocations: Revocations
     skills: SkillBundle | None = None
+    allowlists: Mapping[str, frozenset[str]] | None = None
+    identities: IdentityMap | None = None
+    approvers: Mapping[str, str] | None = None
+
+
+@dataclass(slots=True)
+class _Principals:
+    """Who may call: agent identities and approvers. The middleware reads it per request,
+    so a reload that swaps it applies to the next request."""
+
+    identities: IdentityMap
+    approvers: Mapping[str, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,6 +143,13 @@ class ServiceDependencies:
     """Reject agent tokens that don't carry the session intent (``auth.intent_claim``)."""
     reload: Callable[[], PolicyState] | None = None
     """Called on ``SIGHUP`` to load a new policy state. None disables reloading."""
+    max_calls_per_agent: int | None = None
+    """Tool calls and decisions one agent may have in flight. More are denied and recorded
+    as ``too_many_calls``, so one agent can't take every connection. None disables."""
+    tool_timeout_seconds: float | None = None
+    """Longest an upstream tool call may run before it becomes an error result."""
+    approval_retention: timedelta | None = None
+    """Delete decided approval rows older than this, hourly. None keeps them."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -149,8 +170,7 @@ class _Identity:
         self,
         app: ASGIApp,
         verifier: IdentityVerifier,
-        identities: IdentityMap,
-        approvers: Mapping[str, str],
+        principals: _Principals,
         tenant_id: str,
         require_bound_intent: bool,
     ) -> None:
@@ -158,8 +178,7 @@ class _Identity:
         self._tenant = tenant_id
         self._require_bound_intent = require_bound_intent
         self._verifier = verifier
-        self._identities = identities
-        self._approvers = dict(approvers)
+        self._principals = principals
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in _PUBLIC:
@@ -167,9 +186,10 @@ class _Identity:
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         caller = await self._verifier.verify(headers)
-        agent = self._identities.agent_for(caller)
+        principals = self._principals
+        agent = principals.identities.agent_for(caller)
         approver = (
-            self._approvers.get(caller.subject)
+            principals.approvers.get(caller.subject)
             if caller is not None and caller.on_behalf_of is None
             else None
         )
@@ -191,6 +211,7 @@ class _Identity:
         state = scope.setdefault("state", {})
         state[_AGENT_KEY] = agent
         state[_APPROVER_KEY] = approver
+        state[_APPROVER_SUBJECT_KEY] = caller.subject if approver is not None and caller else None
         state[_USER_KEY] = caller.on_behalf_of if caller is not None else None
         state[_INTENT_KEY] = caller.intent if caller is not None else None
         await self._app(scope, receive, send)
@@ -336,7 +357,30 @@ def _on_hangup(loop: asyncio.AbstractEventLoop, callback: Callable[[], None]) ->
 
 
 def build_app(deps: ServiceDependencies) -> Starlette:
-    gateway = Gateway(deps.catalog, allowlists=deps.allowlists, connections={})
+    gateway = Gateway(
+        deps.catalog,
+        allowlists=deps.allowlists,
+        connections={},
+        call_timeout_seconds=deps.tool_timeout_seconds,
+    )
+    principals = _Principals(deps.identities, dict(deps.approvers or {}))
+    in_flight: dict[str, int] = {}
+
+    @contextmanager
+    def call_slot(agent: str) -> Iterator[tuple[str, str] | None]:
+        """Count one call in flight for ``agent``. Yields a denial when it has too many."""
+        limit = deps.max_calls_per_agent
+        if limit is not None and in_flight.get(agent, 0) >= limit:
+            yield ("too_many_calls", f"Agent {agent!r} already has {limit} calls in flight")
+            return
+        in_flight[agent] = in_flight.get(agent, 0) + 1
+        try:
+            yield None
+        finally:
+            in_flight[agent] -= 1
+            if not in_flight[agent]:
+                del in_flight[agent]
+
     connections: dict[str, McpClientConnection] = {}
     reload_lock = asyncio.Lock()
     last_reload: dict[str, bool | None] = {"ok": None}
@@ -365,10 +409,19 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         return types.ListToolsResult(tools=tools)
 
     async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
-        started = monotonic()
         agent = _agent(ctx.request)
         if agent is None:
             return _error("Unauthenticated")
+        with call_slot(agent) as busy:
+            return await governed_call(ctx, params, agent, busy)
+
+    async def governed_call(
+        ctx: Any,
+        params: types.CallToolRequestParams,
+        agent: str,
+        busy: tuple[str, str] | None,
+    ) -> types.CallToolResult:
+        started = monotonic()
         arguments: dict[str, JsonValue] = dict(params.arguments or {})
         # load_skill is served from the skill bundle, not an upstream; policy decides which
         # skills an agent may load.
@@ -401,7 +454,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         headers = getattr(ctx.request, "headers", None)
         asked = headers.get("stateway-intent") if headers is not None else None
         intent, mismatch = _intent(ctx.request, asked or None)
-        rejection = mismatch or rejection
+        rejection = busy or mismatch or rejection
         request = DecisionRequest(
             agent_id=agent,
             tool=params.name,
@@ -480,7 +533,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
     async def ready(request: Request) -> Response:
         checks = {
             "policy_bundle": bool(deps.enforcer.pdp.bundle.digest),
-            "decision_log_writable": os.access(deps.decision_log_dir, os.W_OK),
+            "decision_log_writable": os.access(deps.decision_log_dir, os.W_OK)
+            and deps.enforcer.log.healthy,
             "upstreams_connected": all(gateway.connected(name) for name in deps.upstreams),
         }
         ok = all(checks.values())
@@ -491,11 +545,15 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             for shipper in deps.shippers
         }
         # Reported, not gated on: a failed reload keeps the last good policy in force.
+        # Reported, not gated on: a server whose tools couldn't be checked has them hidden,
+        # and every other server keeps working.
+        discovery = {name: gateway.verified(name) for name in deps.upstreams}
         return JSONResponse(
             {
                 "status": "ready" if ok else "not_ready",
                 "checks": checks,
                 "shipping": shipping,
+                "discovery": discovery,
                 "policy_reload": last_reload["ok"],
             },
             status_code=200 if ok else 503,
@@ -525,7 +583,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             **body.model_dump(exclude={"intent"}),
         )
         try:
-            enforcement = await deps.enforcer.enforce(decision_request, hidden=mismatch)
+            with call_slot(agent) as busy:
+                enforcement = await deps.enforcer.enforce(decision_request, hidden=busy or mismatch)
         except DecisionLogError:
             return JSONResponse({"error": "audit_unavailable"}, status_code=503)
         return JSONResponse(
@@ -570,6 +629,15 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 status_code=422,
             )
         decision_id = request.path_params["decision_id"]
+        subject = getattr(request.state, _APPROVER_SUBJECT_KEY, None)
+        try:
+            pending = await deps.approvals.request(decision_id)
+        except ApprovalConflict:
+            return JSONResponse({"error": "not_pending"}, status_code=409)
+        if pending.on_behalf_of is not None and pending.on_behalf_of in (subject, approver):
+            # The person the agent acts for can't approve its request: that would remove the
+            # second person the approval exists to add.
+            return JSONResponse({"error": "self_approval"}, status_code=403)
         try:
             await deps.approvals.resolve(
                 decision_id, approved=body.approved, approver=approver, reason=body.reason
@@ -599,8 +667,16 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             try:
                 report = catalog.discover(name, await connection.list_tools())
             except Exception as error:
-                _log.warning("Tool discovery failed for %s (%s)", name, type(error).__name__)
+                # Its tools can't be checked against the catalog, so they are hidden until a
+                # later check succeeds: a changed tool must never stay usable unnoticed.
+                gateway.mark_unverified(name)
+                _log.warning(
+                    "Tool discovery failed for %s (%s); its tools are hidden",
+                    name,
+                    type(error).__name__,
+                )
                 continue
+            gateway.mark_verified(name)
             for tool in report.changed:
                 _log.warning("Tool %s on %s changed; hidden until re-approved", tool, name)
             for tool in report.added:
@@ -626,6 +702,12 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 _log.error("Policy reload failed (%s); the current policy stays in force", error)
                 return
             gateway.catalog = state.catalog
+            if state.allowlists is not None:
+                gateway.allowlists = state.allowlists
+            if state.identities is not None:
+                principals.identities = state.identities
+            if state.approvers is not None:
+                principals.approvers = dict(state.approvers)
             deps.enforcer.pdp = state.pdp
             deps.enforcer.revocations = state.revocations
             served["skills"] = state.skills
@@ -638,6 +720,22 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 state.skills.digest if state.skills is not None else "none",
             )
 
+    async def _purge_approvals() -> None:
+        if deps.approvals is None or deps.approval_retention is None:
+            return
+        try:
+            deleted = await deps.approvals.purge(older_than=deps.approval_retention)
+        except Exception as error:
+            _log.warning("Approval purge failed (%s); will retry", type(error).__name__)
+            return
+        if deleted:
+            _log.info("Deleted %d decided approvals past retention", deleted)
+
+    async def _approval_retention_loop() -> None:
+        while True:
+            await asyncio.sleep(3600)
+            await _purge_approvals()
+
     async def _retention_loop() -> None:
         while True:
             await asyncio.sleep(deps.ship_interval_seconds)
@@ -647,6 +745,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         if deps.approvals is not None:
             await deps.approvals.expire_pending()
+            await _purge_approvals()
         async with AsyncExitStack() as stack:
             for name, target in deps.upstreams.items():
                 connection = await stack.enter_async_context(McpClientConnection(target))
@@ -660,6 +759,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             ]
             if deps.shippers and deps.retain_local_records is not None:
                 tasks.append(asyncio.create_task(_retention_loop()))
+            if deps.approvals is not None and deps.approval_retention is not None:
+                tasks.append(asyncio.create_task(_approval_retention_loop()))
             if connections and deps.discovery_interval_seconds is not None:
                 tasks.append(asyncio.create_task(_discovery_loop(deps.discovery_interval_seconds)))
             loop = asyncio.get_running_loop()
@@ -695,8 +796,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Middleware(
                 _Identity,
                 verifier=deps.verifier,
-                identities=deps.identities,
-                approvers=deps.approvers or {},
+                principals=principals,
                 tenant_id=deps.tenant_id,
                 require_bound_intent=deps.require_bound_intent,
             ),

@@ -1,5 +1,7 @@
 """Per-agent tool visibility and governed calls to MCP servers."""
 
+import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import TracebackType
@@ -9,7 +11,7 @@ from mcp import Client
 from mcp.server import Server
 from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from .catalog import CatalogEntry, ToolCatalog, ToolDescriptor
 
@@ -23,10 +25,15 @@ __all__ = [
 ]
 
 type DenialCode = Literal[
-    "unknown_tool", "tool_disabled", "description_unapproved", "not_allowlisted"
+    "unknown_tool",
+    "tool_disabled",
+    "description_unapproved",
+    "server_unverified",
+    "not_allowlisted",
 ]
 
 _MAX_TEXT = 64 * 1024
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,15 +74,22 @@ class McpClientConnection:
         await self._client.__aexit__(kind, error, traceback)
 
     async def list_tools(self) -> list[ToolDescriptor]:
+        """The server's tools. A tool the catalog can't represent, such as one with an
+        invalid name, is left out on its own, so it can't stop the others being checked."""
         result = await self._client.list_tools()
-        return [
-            ToolDescriptor(
-                name=tool.name,
-                description=tool.description or "",
-                input_schema=dict(tool.input_schema),
-            )
-            for tool in result.tools
-        ]
+        tools: list[ToolDescriptor] = []
+        for tool in result.tools:
+            try:
+                tools.append(
+                    ToolDescriptor(
+                        name=tool.name,
+                        description=tool.description or "",
+                        input_schema=dict(tool.input_schema),
+                    )
+                )
+            except ValidationError:
+                _log.warning("Ignoring an upstream tool with an invalid descriptor")
+        return tools
 
     async def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
         result = await self._client.call_tool(name, dict(arguments))
@@ -87,7 +101,11 @@ class Gateway:
     """Decides what each agent can see and forwards calls only for visible tools.
 
     Visibility requires all of: the tool is in the catalog, enabled, its current
-    description is approved, and it is on the agent's allowlist. Unknown agents see nothing.
+    description is approved, its server's tools were last checked successfully, and it is
+    on the agent's allowlist. Unknown agents see nothing.
+
+    ``call_timeout_seconds`` bounds each upstream call; a call that runs longer becomes an
+    error result.
     """
 
     def __init__(
@@ -97,11 +115,26 @@ class Gateway:
         allowlists: Mapping[str, frozenset[str]],
         connections: Mapping[str, McpConnection],
         redact: Callable[[str], str] | None = None,
+        call_timeout_seconds: float | None = None,
     ) -> None:
         self.catalog = catalog
-        self._allowlists = dict(allowlists)
+        self.allowlists: Mapping[str, frozenset[str]] = dict(allowlists)
+        """Replace to change which tools each agent may see; takes effect on the next call."""
         self._connections = dict(connections)
         self._redact = redact
+        self._timeout = call_timeout_seconds
+        self._unverified: set[str] = set()
+
+    def mark_unverified(self, server: str) -> None:
+        """Hide a server's tools: its current tools couldn't be checked against the catalog,
+        so an unapproved change can't be ruled out."""
+        self._unverified.add(server)
+
+    def mark_verified(self, server: str) -> None:
+        self._unverified.discard(server)
+
+    def verified(self, server: str) -> bool:
+        return server not in self._unverified
 
     def attach(self, server: str, connection: McpConnection) -> None:
         """Register an upstream connection opened after the gateway was created."""
@@ -118,7 +151,9 @@ class Gateway:
             return "tool_disabled", f"Tool {tool!r} is disabled"
         if entry.approved_digest != entry.digest:
             return "description_unapproved", f"Tool {tool!r} changed and awaits owner approval"
-        if tool not in self._allowlists.get(agent_id, frozenset()):
+        if entry.server in self._unverified:
+            return "server_unverified", f"Tool {tool!r} is hidden until its server is re-checked"
+        if tool not in self.allowlists.get(agent_id, frozenset()):
             return "not_allowlisted", f"Tool {tool!r} is not on agent {agent_id!r}'s allowlist"
         return None
 
@@ -139,7 +174,10 @@ class Gateway:
         if connection is None:
             return ToolOutcome(text=f"Server {entry.server!r} is not connected", is_error=True)
         try:
-            outcome = await connection.call_tool(tool, arguments)
+            async with asyncio.timeout(self._timeout):
+                outcome = await connection.call_tool(tool, arguments)
+        except TimeoutError:
+            return ToolOutcome(text="Tool call timed out", is_error=True)
         except Exception as error:
             return ToolOutcome(text=f"Tool call failed ({type(error).__name__})", is_error=True)
         text = self._redact(outcome.text) if self._redact is not None else outcome.text

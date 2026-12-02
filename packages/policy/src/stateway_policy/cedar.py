@@ -1,5 +1,6 @@
 """Compile a registry snapshot into Cedar policies and evaluate them in-process."""
 
+import functools
 import hashlib
 import json
 from collections.abc import Mapping
@@ -102,6 +103,14 @@ class PolicyEngine(Protocol):
     def evaluate(self, policies: str, request: EngineRequest) -> EngineResult: ...
 
 
+@functools.lru_cache(maxsize=16)
+def _parsed(policies: str) -> cedarpy.PolicySet:
+    """Parse a policy text once. Parsing dominates evaluation and grows with the bundle, so
+    a running service parses each bundle's two policy sets once, not on every decision. The
+    parsed set is immutable, so caching it can't change a decision."""
+    return cedarpy.PolicySet.from_str(policies)
+
+
 class CedarEngine:
     """Cedar evaluation through the cedarpy binding. Deterministic and in-process."""
 
@@ -113,7 +122,7 @@ class CedarEngine:
                 "resource": {"type": "Tool", "id": request.action},
                 "context": dict(request.context),
             },
-            policies,
+            _parsed(policies),
             [],
         )
         ids = result.diagnostics.id_annotations_by_reason

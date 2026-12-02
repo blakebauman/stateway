@@ -12,6 +12,7 @@ bytes stops shipping with an error instead of being replaced.
 
 import asyncio
 import json
+import logging
 import os
 import re
 from collections.abc import Sequence
@@ -23,7 +24,9 @@ from typing import Protocol
 from .decision_log import (
     ANCHOR_SCHEMA,
     DecisionLogError,
+    _write_all,
     acknowledged_lines,
+    fsync_directory,
     verify_decision_lines,
 )
 
@@ -33,8 +36,11 @@ __all__ = [
     "SegmentShipper",
     "ShipperStatus",
     "cross_verify",
+    "last_local_sequence",
     "verify_segments",
 ]
+
+_log = logging.getLogger(__name__)
 
 _KEY_PART = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _SEGMENT = re.compile(r"^(\d{12})-(\d{12})\.jsonl$")
@@ -67,14 +73,21 @@ class FileObjectStore:
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".partial")
-        temporary.write_bytes(data)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            _write_all(descriptor, data)
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
         try:
             # A hard link publishes the complete file atomically and fails if the name exists.
+            # The data is fsynced first, so a published name never holds a partial segment.
             os.link(temporary, path)
         except FileExistsError:
             return False
         finally:
             temporary.unlink(missing_ok=True)
+        fsync_directory(path.parent)
         return True
 
     async def put_new(self, key: str, data: bytes) -> bool:
@@ -111,8 +124,12 @@ class ShipperStatus:
 
 @dataclass(frozen=True, slots=True)
 class _Checkpoint:
+    """Where a destination's next record starts. ``offset`` is a hint that is valid only for
+    the file identified by ``file_id``: compaction replaces the log file, which changes it."""
+
     offset: int
     next_sequence: int
+    file_id: str | None = None
 
     @classmethod
     def read(cls, path: Path, log_path: Path) -> _Checkpoint:
@@ -120,20 +137,32 @@ class _Checkpoint:
         Re-shipping is safe: overlapping segments must be byte-identical."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            return cls(int(data["offset"]), int(data["next_sequence"]))
-        except FileNotFoundError, ValueError, KeyError, TypeError:
+            file_id = data.get("file_id")
+            return cls(
+                int(data["offset"]),
+                int(data["next_sequence"]),
+                file_id if isinstance(file_id, str) else None,
+            )
+        except FileNotFoundError, ValueError, KeyError, TypeError, AttributeError:
             return cls(0, _first_local_sequence(log_path))
 
     def write(self, path: Path) -> None:
         temporary = path.with_name(path.name + ".partial")
-        payload = json.dumps({"offset": self.offset, "next_sequence": self.next_sequence})
+        payload = json.dumps(
+            {"offset": self.offset, "next_sequence": self.next_sequence, "file_id": self.file_id}
+        )
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(descriptor, payload.encode())
+            _write_all(descriptor, payload.encode())
             os.fsync(descriptor)
         finally:
             os.close(descriptor)
         os.replace(temporary, path)
+
+
+def _file_id(descriptor: int) -> str:
+    status = os.fstat(descriptor)
+    return f"{status.st_dev}:{status.st_ino}"
 
 
 def _first_local_sequence(log_path: Path) -> int:
@@ -146,6 +175,35 @@ def _first_local_sequence(log_path: Path) -> int:
     except ValueError:
         return 0
     return int(raw.get("sequence", 0)) if isinstance(raw, dict) else 0
+
+
+def last_local_sequence(log_path: Path) -> int:
+    """The sequence of the last complete record in a local log, or -1 when it has none.
+    Reads backwards from the end, so it is cheap on a large log."""
+    if not log_path.exists():
+        return -1
+    with log_path.open("rb") as stream:
+        end = stream.seek(0, os.SEEK_END)
+        position, tail = end, b""
+        while position > 0:
+            step = min(64 * 1024, position)
+            position -= step
+            stream.seek(position)
+            tail = stream.read(step) + tail
+            lines = tail[: tail.rfind(b"\n") + 1].splitlines()
+            if len(lines) >= 2 or (lines and position == 0):
+                break
+    for line in reversed(tail[: tail.rfind(b"\n") + 1].splitlines()):
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            return -1
+        if isinstance(raw, dict) and raw.get("schema") == ANCHOR_SCHEMA:
+            return int(raw.get("sequence", 0)) - 1
+        if isinstance(raw, dict) and isinstance(raw.get("sequence"), int):
+            return int(raw["sequence"])
+        return -1
+    return -1
 
 
 class SegmentShipper:
@@ -180,29 +238,46 @@ class SegmentShipper:
         checkpoint = _Checkpoint.read(self._checkpoint, self._log)
         self.status.shipped_sequence = checkpoint.next_sequence - 1
 
-    def _read_batch(self, checkpoint: _Checkpoint) -> tuple[bytes, int, int]:
-        """Return the next complete records, their count, and the byte offset after them.
+    def _read_batch(self, checkpoint: _Checkpoint) -> tuple[bytes, int, _Checkpoint]:
+        """Return the next complete records, their count, and the checkpoint after them.
 
-        The stored offset is a hint. Compaction rewrites the file, so when the record at the
-        offset is not the expected sequence, the file is scanned from the start instead.
+        The stored offset is used only while the log is the same file it was taken from.
+        After compaction replaces the file, the log is scanned from the start, one window
+        at a time, past the records already shipped. A scan that finds nothing new still
+        returns a checkpoint for the new file, so the next attempt doesn't scan again.
         """
         if not self._log.exists():
-            return b"", 0, checkpoint.offset
+            return b"", 0, checkpoint
         with self._log.open("rb") as stream:
-            for offset in (checkpoint.offset, 0):
-                stream.seek(offset)
+            file_id = _file_id(stream.fileno())
+            if checkpoint.file_id == file_id:
+                stream.seek(checkpoint.offset)
                 data = stream.read(self._max_bytes)
                 try:
-                    batch, count, end = self._select(data, offset, checkpoint.next_sequence)
+                    batch, count, end = self._select(
+                        data, checkpoint.offset, checkpoint.next_sequence, hint=True
+                    )
                 except ValueError, KeyError:
-                    if offset == 0:
-                        raise
-                    continue  # the hint points into a rewritten file; rescan from the start
-                if count or offset == 0:
-                    return batch, count, end
-        return b"", 0, checkpoint.offset
+                    batch, count, end = b"", 0, -1
+                if end >= 0:
+                    return batch, count, _Checkpoint(end, checkpoint.next_sequence, file_id)
+            position = 0
+            while True:
+                stream.seek(position)
+                data = stream.read(self._max_bytes)
+                batch, count, end = self._select(
+                    data, position, checkpoint.next_sequence, hint=False
+                )
+                if count or end == position:
+                    return batch, count, _Checkpoint(end, checkpoint.next_sequence, file_id)
+                position = end
 
-    def _select(self, data: bytes, offset: int, next_sequence: int) -> tuple[bytes, int, int]:
+    def _select(
+        self, data: bytes, offset: int, next_sequence: int, *, hint: bool
+    ) -> tuple[bytes, int, int]:
+        """Choose records from ``data``, which starts at ``offset``. Return them, their count
+        and the offset after them (or after the records skipped, when none were chosen).
+        With ``hint``, an end of -1 means the offset doesn't point at the next record."""
         chosen: list[bytes] = []
         position = offset
         end = offset
@@ -215,12 +290,14 @@ class SegmentShipper:
             if not isinstance(raw, dict) or not isinstance(raw.get("sequence", 0), int):
                 raise ValueError("Not a decision log line")
             if raw.get("schema") == ANCHOR_SCHEMA or raw["sequence"] < next_sequence:
+                if hint:
+                    return b"", 0, -1  # a hint must point exactly at the next record
                 if not chosen:
                     end = position
                 continue
             if raw["sequence"] != next_sequence + len(chosen):
-                if not chosen and offset != 0:
-                    return b"", 0, offset  # stale offset: rescan from the start
+                if hint and not chosen:
+                    return b"", 0, -1
                 raise DecisionLogError("Local decision log sequence does not match the checkpoint")
             chosen.append(line + b"\n")
             end = position
@@ -239,8 +316,10 @@ class SegmentShipper:
 
     async def _ship_once(self) -> int:
         checkpoint = await asyncio.to_thread(_Checkpoint.read, self._checkpoint, self._log)
-        data, count, end = await asyncio.to_thread(self._read_batch, checkpoint)
+        data, count, after = await asyncio.to_thread(self._read_batch, checkpoint)
         if count == 0:
+            if after != checkpoint:
+                await asyncio.to_thread(after.write, self._checkpoint)
             return 0
         first = checkpoint.next_sequence
         last = first + count - 1
@@ -249,7 +328,9 @@ class SegmentShipper:
             raise DecisionLogError(
                 f"Segment {key} already exists with different content; it was not overwritten"
             )
-        await asyncio.to_thread(_Checkpoint(end, last + 1).write, self._checkpoint)
+        await asyncio.to_thread(
+            _Checkpoint(after.offset, last + 1, after.file_id).write, self._checkpoint
+        )
         self.status.shipped_sequence = last
         self.status.segments += 1
         return count
@@ -273,13 +354,25 @@ class SegmentShipper:
             await asyncio.sleep(interval_seconds)
 
     async def _attempt(self) -> None:
+        """Flush, then check that everything written before the flush was shipped. A flush
+        that ships nothing while the log is ahead is a stall, and is reported as an error."""
         try:
+            target = await asyncio.to_thread(last_local_sequence, self._log)
             await self.flush()
+            if self.status.shipped_sequence < target:
+                raise DecisionLogError(
+                    f"Shipping stalled at record {self.status.shipped_sequence}; "
+                    f"the local log is at {target}"
+                )
             self.status.last_success = datetime.now(UTC)
             self.status.last_error = None
         except Exception as error:
             self.status.failures += 1
             self.status.last_error = type(error).__name__
+            if isinstance(error, DecisionLogError):
+                _log.warning(
+                    "Decision log shipping to %s failed: %s", self.status.destination, error
+                )
 
 
 async def _segment_lines(store: ObjectStore, prefix: str, log_id: str) -> list[str]:

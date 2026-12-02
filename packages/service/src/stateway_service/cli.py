@@ -13,6 +13,7 @@ read, so they can run while the service is writing.
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import os
 import sys
@@ -90,6 +91,10 @@ def _approvals(args: argparse.Namespace) -> int:
     if not base.startswith(("http://", "https://")):
         print("stateway: --url must be http:// or https://", file=sys.stderr)
         return 2
+    if base.startswith("http://") and not _loopback(base):
+        # The approver token would cross the network in clear text.
+        print("stateway: use https:// for a service that isn't on this host", file=sys.stderr)
+        return 2
     url, body = f"{base}/v1/approvals", None
     if args.action != "list":
         url = f"{url}/{urllib.parse.quote(args.decision_id, safe='')}"
@@ -110,6 +115,16 @@ def _approvals(args: argparse.Namespace) -> int:
     except (urllib.error.URLError, OSError) as error:
         print(f"stateway: {error}", file=sys.stderr)
         return 2
+
+
+def _loopback(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _serve(args: argparse.Namespace) -> int:

@@ -14,9 +14,16 @@ are the only argument fields policy can see or record, so declare as few as poli
 `Gateway.denial` in `gateway.py` is the capability plane. A tool is visible only when it is in the
 catalog, enabled, its current description is approved and it is on the agent's allowlist; unknown
 agents see nothing. The denial codes (`unknown_tool`, `tool_disabled`, `description_unapproved`,
-`not_allowlisted`) are passed to `Enforcer.enforce` as `hidden`, so they are recorded as denials
-in the decision log. `Gateway.call` re-checks visibility, applies the optional redactor and
-truncates output at 64 KiB. Upstream failures become error results, not exceptions.
+`server_unverified`, `not_allowlisted`) are passed to `Enforcer.enforce` as `hidden`, so they
+are recorded as denials in the decision log. `Gateway.call` re-checks visibility, bounds the
+upstream call by `call_timeout_seconds`, applies the optional redactor and truncates output at
+64 KiB. Upstream failures and timeouts become error results, not exceptions.
+
+Discovery fails closed. `McpClientConnection.list_tools` drops a descriptor the catalog can't
+represent on its own, `ToolCatalog.discover` checks a whole listing before changing anything,
+and when a server's listing fails the service calls `Gateway.mark_unverified`, hiding all its
+tools until a later check calls `mark_verified`. `Gateway.allowlists` is swapped by the
+service's `SIGHUP` reload.
 
 In the harness, `GatewayToolSource` in `packages/harness/src/stateway_harness/tools.py` adapts the
 gateway; in central mode, `build_app` in `packages/service/src/stateway_service/app.py` serves it

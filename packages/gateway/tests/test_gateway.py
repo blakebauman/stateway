@@ -1,5 +1,6 @@
 """Disabled-by-default catalog, description approval, allowlists and MCP calls."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -110,3 +111,61 @@ async def test_calls_flow_only_for_visible_allowlisted_tools() -> None:
         with pytest.raises(GatewayDenied) as hidden:
             await gateway.call("other-agent", "read_doc", {"path": "a.md"})
         assert hidden.value.code == "not_allowlisted"
+
+
+def test_a_rejected_listing_leaves_the_catalog_unchanged() -> None:
+    catalog = ToolCatalog()
+    catalog.discover("docs", [descriptor()])
+    catalog.discover("other", [descriptor("search")])
+    before = catalog.entries()
+    with pytest.raises(CatalogError, match="already provided"):
+        catalog.discover("docs", [descriptor(description="changed"), descriptor("search")])
+    assert catalog.entries() == before
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_upstream_tool_does_not_stop_the_others_being_checked() -> None:
+    server = MCPServer("docs")
+
+    @server.tool()
+    def read_doc(path: str) -> str:
+        """Read."""
+        return path
+
+    @server.tool(name="Not-A-Valid-Name")
+    def odd(path: str) -> str:
+        """Odd."""
+        return path
+
+    async with McpClientConnection(server) as connection:
+        tools = await connection.list_tools()
+    assert [tool.name for tool in tools] == ["read_doc"]
+
+
+@pytest.mark.asyncio
+async def test_unverified_servers_hide_their_tools_and_slow_calls_time_out() -> None:
+    server = MCPServer("docs")
+
+    @server.tool()
+    async def read_doc(path: str) -> str:
+        """Read."""
+        await asyncio.sleep(5)
+        return path
+
+    async with McpClientConnection(server) as connection:
+        catalog = ToolCatalog()
+        catalog.discover("docs", await connection.list_tools())
+        catalog.enable("read_doc", owner="o", policy_inputs={})
+        gateway = Gateway(
+            catalog,
+            allowlists={"agent": frozenset({"read_doc"})},
+            connections={"docs": connection},
+            call_timeout_seconds=0.05,
+        )
+        gateway.mark_unverified("docs")
+        denied = gateway.denial("agent", "read_doc")
+        assert denied is not None and denied[0] == "server_unverified"
+        assert gateway.visible_tools("agent") == []
+        gateway.mark_verified("docs")
+        outcome = await gateway.call("agent", "read_doc", {"path": "a"})
+    assert outcome.is_error and outcome.text == "Tool call timed out"

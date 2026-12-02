@@ -19,6 +19,10 @@ Cedar validation failure rejects the whole bundle. `bundle_digest` covers polici
 the registry, and `PolicyBundle` recomputes it on every construction or load, so a pinned digest
 always describes the policies that run. Keep that validator; never trust a stored digest.
 
+`CedarEngine` parses each policy text once (`_parsed`, an LRU cache of `cedarpy.PolicySet`)
+and reuses it, because parsing dominates evaluation and grows with the bundle. A parsed set is
+immutable, so this can't change a decision; keep evaluation on the text's exact content.
+
 `PolicyDecisionPoint.decide` in `pdp.py` must stay deterministic and fail closed: any exception
 becomes `pdp_error`. Checks run in order: registered agent, permitted intent, declared tool,
 declared inputs (no extras, none missing, `string` or `long` only), Cedar, then approval policies.
