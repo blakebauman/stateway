@@ -9,13 +9,15 @@ import asyncio
 import os
 import re
 import tempfile
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from mcp.server.mcpserver import MCPServer
+
 from .manifest import LOCK_NAME, load_manifest
-from .release import check_app
+from .release import ToolReport, check_app, offered_tools
 
 __all__ = ["AppFile", "Authoring", "AuthoringError", "Rebuilt"]
 
@@ -55,8 +57,10 @@ class Authoring:
         rebuild: Callable[[bool], Awaitable[Rebuilt]],
         *,
         subject: str,
+        servers: Mapping[str, str | MCPServer] | None = None,
     ) -> None:
         self.manifest_path = manifest_path
+        self._servers = servers
         self.subject = subject
         """The one verified subject that may use the authoring routes."""
         self._rebuild = rebuild
@@ -157,6 +161,10 @@ class Authoring:
     def check(self) -> list[str]:
         """What ``stateway check`` reports for the files as they are now."""
         return check_app(self.manifest_path)
+
+    async def tools(self) -> ToolReport:
+        """What each server offers now, against the manifest and the lock. Reads only."""
+        return await offered_tools(self.manifest_path, servers=self._servers)
 
     async def rebuild(self, *, update_lock: bool) -> Rebuilt:
         """Build the files into the release ``stateway dev`` serves. One build at a time.

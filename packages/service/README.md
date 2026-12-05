@@ -18,6 +18,7 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/audit/runs/{run_id}` | viewer | One run's trace events, in order |
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
 | `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
+| `GET /v1/dev/app/tools` | local author | Under `stateway dev` only: what each server offers now, with each tool's description and its state against the manifest and the lock (`approved`, `changed`, `unapproved` or `available`), plus enabled tools a server doesn't offer |
 | `POST /v1/dev/app/build` | local author | Under `stateway dev` only: build the files and reload the running service. Body `{"update_lock": false}`. A build that fails answers 422 with its problems and changes nothing. |
 | `POST /v1/runs` | caller | Start a hosted run. Body: `agent`, `intent`, `input` and optional `history`. Returns `202` with the `run_id`. |
 | `GET /v1/runs/{run_id}` | caller | The run's state and how many events it has |
@@ -306,6 +307,9 @@ route that edits an app.
 - **The tool lock.** It can be read but not typed. A build with `update_lock` rewrites it
   from what the servers offer now, which approves those tool descriptions, so read the
   diff before committing it.
+- **Tools.** `/v1/dev/app/tools` asks each server in `[dev.servers]` what it offers and
+  compares it with the manifest and the lock. It only reads. A tool marked `changed` has a
+  different description, input schema, server or owner from the one the lock approves.
 - **Build and reload.** A build writes a new release under `.stateway/dev` and reloads the
   service the way `SIGHUP` does. If the build fails, the release being served stays. A
   change to `[dev.servers]`, `[dev.models]` or the port needs `stateway dev` restarted, and
@@ -326,6 +330,7 @@ and says so when the person's access doesn't include it:
 | Runs | viewer | Recent runs from the trace log, with each run's model calls, tool calls and decisions in order |
 | Release | viewer | The loaded policy bundle, agents, intents and tools |
 | App | under `stateway dev` only | Edit the manifest, the registry and the skills, see the check's problems, and build and reload |
+| Tools | under `stateway dev` only | See what each server offers and which descriptions changed since they were approved, then approve them and build |
 
 ```toml
 [workbench]
