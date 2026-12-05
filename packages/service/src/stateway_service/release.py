@@ -4,6 +4,7 @@ import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
@@ -38,7 +39,15 @@ from .manifest import (
     load_manifest,
 )
 
-__all__ = ["BuildError", "BuiltRelease", "build_release", "check_app"]
+__all__ = [
+    "BuildError",
+    "BuiltRelease",
+    "OfferedTool",
+    "ToolReport",
+    "build_release",
+    "check_app",
+    "offered_tools",
+]
 
 POLICY_BUNDLE = "policy-bundle.json"
 CATALOG = "tool-catalog.json"
@@ -188,6 +197,69 @@ async def _discover(
         except Exception as error:
             problems.append(f"Server {name!r} could not be reached ({type(error).__name__})")
     return offered, problems
+
+
+@dataclass(frozen=True, slots=True)
+class OfferedTool:
+    """A tool a server offers now, and where it stands against the manifest and the lock."""
+
+    server: str
+    descriptor: ToolDescriptor
+    digest: str
+    state: Literal["approved", "changed", "unapproved", "available"]
+    """``approved``: enabled, and the lock approves this description. ``changed``: enabled,
+    but the lock approves a different description, server or owner. ``unapproved``: enabled,
+    with no entry in the lock. ``available``: offered, but the manifest doesn't enable it."""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReport:
+    tools: tuple[OfferedTool, ...]
+    missing: tuple[tuple[str, str], ...]
+    """Each (server, tool) the manifest enables that its server doesn't offer."""
+    problems: tuple[str, ...]
+    """Servers that couldn't be asked, and a lock that couldn't be read."""
+
+
+async def offered_tools(
+    manifest_path: Path, *, servers: Mapping[str, str | MCPServer] | None = None
+) -> ToolReport:
+    """Ask each server what it offers and compare it with the manifest and the lock. Reads
+    only; approving a description is a build with ``update_lock``. Raises :class:`BuildError`
+    when the manifest itself doesn't load."""
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError) as error:
+        raise BuildError([f"{manifest_path.name}: {_problem(error)}"]) from None
+    offered, problems = await _discover(manifest, {**manifest.dev.servers, **(servers or {})})
+    locked: dict[str, LockedTool] = {}
+    lock_path = manifest_path.parent / LOCK_NAME
+    if lock_path.exists():
+        try:
+            locked = dict(ToolLock.load(lock_path).tools)
+        except (OSError, ValueError) as error:
+            problems.append(f"{LOCK_NAME}: {_problem(error)}")
+    tools: list[OfferedTool] = []
+    missing: list[tuple[str, str]] = []
+    for server, spec in manifest.servers.items():
+        if server not in offered:
+            continue
+        names = {descriptor.name for descriptor in offered[server]}
+        missing += [(server, tool) for tool in spec.tools if tool not in names]
+        for descriptor in sorted(offered[server], key=lambda item: item.name):
+            digest = descriptor_digest(descriptor)
+            approval = locked.get(descriptor.name)
+            state: Literal["approved", "changed", "unapproved", "available"]
+            if descriptor.name not in spec.tools:
+                state = "available"
+            elif approval is None:
+                state = "unapproved"
+            elif approval == LockedTool(server=server, owner=spec.owner, digest=digest):
+                state = "approved"
+            else:
+                state = "changed"
+            tools.append(OfferedTool(server, descriptor, digest, state))
+    return ToolReport(tuple(tools), tuple(missing), tuple(problems))
 
 
 async def build_release(

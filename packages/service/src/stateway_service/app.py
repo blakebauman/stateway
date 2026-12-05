@@ -791,6 +791,34 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         files, problems = await asyncio.to_thread(lambda: (_files(authoring), authoring.check()))
         return JSONResponse({"files": files, "problems": problems})
 
+    async def dev_tools(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            report = await authoring.tools()
+        except BuildError as error:
+            return JSONResponse(
+                {"error": "invalid_app", "problems": list(error.problems)}, status_code=422
+            )
+        return JSONResponse(
+            {
+                "tools": [
+                    {
+                        "server": tool.server,
+                        "name": tool.descriptor.name,
+                        "description": tool.descriptor.description,
+                        "input_schema": tool.descriptor.input_schema,
+                        "digest": tool.digest,
+                        "state": tool.state,
+                    }
+                    for tool in report.tools
+                ],
+                "missing": [{"server": server, "name": name} for server, name in report.missing],
+                "problems": list(report.problems),
+            }
+        )
+
     async def dev_build(request: Request) -> Response:
         authoring = _authoring(request)
         if authoring is None:
@@ -1118,6 +1146,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/audit/runs/{run_id}", audit_run, methods=["GET"]),
             Route("/v1/dev/app", dev_app, methods=["GET"]),
             Route("/v1/dev/app/build", dev_build, methods=["POST"]),
+            Route("/v1/dev/app/tools", dev_tools, methods=["GET"]),
             Route("/v1/dev/app/files/{path:path}", dev_read_file, methods=["GET"]),
             Route("/v1/dev/app/files/{path:path}", dev_write_file, methods=["PUT"]),
             Route("/v1/runs", start_run, methods=["POST"]),

@@ -8,5 +8,6 @@ export default [
     route('runs', 'routes/runs.tsx'),
     route('release', 'routes/release.tsx'),
     route('app', 'routes/app.tsx'),
+    route('tools', 'routes/tools.tsx'),
   ]),
 ] satisfies RouteConfig;
