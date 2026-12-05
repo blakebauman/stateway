@@ -23,6 +23,8 @@ from stateway_telemetry import (
     TraceRecorder,
     attributes,
     read_jsonl,
+    recent_events,
+    summarize_runs,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -150,3 +152,76 @@ def test_jsonl_sink_rotates_at_its_size_limit(tmp_path: Path) -> None:
     assert len(read_jsonl(path.with_name("trace.jsonl.1"))) == 3
     assert len(read_jsonl(path)) == 2
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+def test_recent_events_are_summarized_by_run(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    assert recent_events(path, max_bytes=1024) == []
+    sink = JsonlTraceSink(path)
+    recorder = TraceRecorder([sink])
+    recorder.emit(
+        RunStarted(
+            run_id="run-1",
+            agent_id="docs",
+            agent_version="1",
+            model="m",
+            intent="answer",
+            policy_bundle_digest="sha256:" + "0" * 64,
+        )
+    )
+    recorder.emit(
+        ModelCallTraced(
+            run_id="run-1",
+            turn=1,
+            model="m",
+            input_tokens=10,
+            output_tokens=4,
+            duration_ms=5,
+            finish_reason="tool_use",
+        )
+    )
+    for call, outcome, executed in (("c1", "allow", True), ("c2", "deny", False)):
+        recorder.emit(
+            ToolCallTraced(
+                run_id="run-1",
+                turn=1,
+                call_id=call,
+                tool="read_doc",
+                decision_id="dec-" + call,
+                outcome=outcome,
+                reason_code="permitted" if executed else "forbidden",
+                executed=executed,
+                is_error=not executed,
+                duration_ms=1,
+            )
+        )
+    recorder.emit(
+        RunEnded(run_id="run-1", reason="completed", turns=1, input_tokens=12, output_tokens=6)
+    )
+    recorder.emit(
+        ModelCallTraced(
+            run_id="run-2",
+            turn=1,
+            model="m",
+            input_tokens=3,
+            output_tokens=2,
+            duration_ms=5,
+            finish_reason="end_turn",
+        )
+    )
+    sink.close()
+    with path.open("ab") as stream:
+        stream.write(b'{"schema": "stateway.trace.v1", "type": "run_en')
+
+    events = recent_events(path, max_bytes=1024 * 1024)
+    assert len(events) == 6
+    newest, older = summarize_runs(events)
+    assert (newest.run_id, newest.agent_id, newest.end_reason) == ("run-2", None, None)
+    assert (newest.model_calls, newest.input_tokens, newest.output_tokens) == (1, 3, 2)
+    assert (older.agent_id, older.intent, older.model) == ("docs", "answer", "m")
+    assert (older.model_calls, older.tool_calls, older.denied, older.tool_errors) == (1, 2, 1, 1)
+    assert (older.input_tokens, older.output_tokens, older.end_reason) == (12, 6, "completed")
+
+    # A small window starts mid-line, so its first piece is dropped, never misread.
+    tail = recent_events(path, max_bytes=300)
+    assert tail and len(tail) < 6 and tail[-1].run_id == "run-2"

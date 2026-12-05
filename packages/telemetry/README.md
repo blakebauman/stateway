@@ -21,5 +21,8 @@ they are no-ops.
 - **Fail-open:** a sink or span error drops that record and increments
   `TraceRecorder.dropped`; it never stops an agent. Audit durability belongs to the decision
   log in `stateway-policy`.
+- **Summaries:** `recent_events(path, max_bytes=...)` reads the events at the end of a
+  trace file and skips lines that are cut off, and `summarize_runs(events)` gives one
+  `RunSummary` per run: calls, denials, tokens and how the run ended.
 
 Format: [docs/formats.md](docs/formats.md).

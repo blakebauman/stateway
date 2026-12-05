@@ -1,7 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { pendingApprovals, verdict } from '../app/lib/approvals.ts';
-import { decisionsPage, decisionsPath, release } from '../app/lib/audit.ts';
+import {
+  decisionsPage,
+  decisionsPath,
+  describeEvent,
+  release,
+  runSummaries,
+  traceEvents,
+} from '../app/lib/audit.ts';
 import { appState, buildResult, filePath, fileText } from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
 import { problem, Service } from '../app/lib/service.ts';
@@ -232,4 +239,25 @@ test('authoring replies are read into files, problems and build results', () => 
     kind: 'failed',
     problems: ['The service answered 500.'],
   });
+});
+
+test('run summaries and trace events are read and described', () => {
+  const run = { run_id: 'r1', last_event_at: '2026-12-05T10:00:00Z' };
+  expect(runSummaries({ status: 200, body: { runs: [run, {}] } })).toEqual([run]);
+  expect(runSummaries({ status: 404, body: { error: 'traces_not_configured' } })).toBeUndefined();
+  const call = {
+    type: 'tool_call',
+    ts: '2026-12-05T10:00:00Z',
+    tool: 'write_doc',
+    outcome: 'deny',
+    reason_code: 'forbidden',
+    executed: false,
+    is_error: true,
+    duration_ms: 0,
+  };
+  expect(traceEvents({ status: 200, body: { events: [call, { type: 1 }] } })).toEqual([call]);
+  expect(describeEvent(call)).toBe('write_doc: deny (forbidden), not run, error');
+  expect(describeEvent({ type: 'run_ended', ts: '', reason: 'completed', turns: 2 })).toBe(
+    'Run ended: completed after 2 turns',
+  );
 });

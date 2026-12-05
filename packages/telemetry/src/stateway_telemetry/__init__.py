@@ -21,6 +21,7 @@ from .recorder import (
     encode,
     read_jsonl,
 )
+from .summary import RunSummary, recent_events, summarize_runs
 
 __all__ = [
     "TRACE_SCHEMA",
@@ -30,6 +31,7 @@ __all__ = [
     "ModelCallTraced",
     "RunEnded",
     "RunStarted",
+    "RunSummary",
     "SkillLoaded",
     "ToolCallTraced",
     "TraceEvent",
@@ -38,6 +40,8 @@ __all__ = [
     "attributes",
     "encode",
     "read_jsonl",
+    "recent_events",
     "safe_identifier",
+    "summarize_runs",
     "trace_event_adapter",
 ]

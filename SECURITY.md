@@ -26,8 +26,8 @@ stateway puts a policy enforcement point in front of every agent tool call:
   holds the run's intent. Tool calls take the same decision path as every other call. A run's
   prompts, model output and tool results stay in memory and are readable only by the caller
   that started it.
-- **Viewers.** Subjects listed in `viewers` may read recent decision records and what the
-  service has loaded, through read-only routes. They can't call tools, start runs or decide
+- **Viewers.** Subjects listed in `viewers` may read recent decision records, run summaries
+  from the trace log and what the service has loaded, through read-only routes. They can't call tools, start runs or decide
   approvals, and an agent identity can't be a viewer. Decision records name users and
   declared policy inputs, so the role is audit access.
 - **Editing an app.** Only `stateway dev` has routes that write an app's files, for one local
