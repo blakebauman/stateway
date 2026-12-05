@@ -60,3 +60,51 @@ export function buildResult(reply: Reply): BuildResult {
     problems: problems.length > 0 ? problems : [`The service answered ${reply.status}.`],
   };
 }
+
+/** A tool a server offers now, and where it stands against the manifest and the lock. */
+export interface OfferedTool {
+  server: string;
+  name: string;
+  description: string;
+  input_schema: unknown;
+  digest: string;
+  /**
+   * `approved`: enabled and the lock approves this description. `changed`: enabled, but the lock
+   * approves a different one. `unapproved`: enabled with no lock entry. `available`: offered but
+   * not enabled.
+   */
+  state: 'approved' | 'changed' | 'unapproved' | 'available';
+}
+
+export interface ToolReport {
+  tools: OfferedTool[];
+  /** Tools the manifest enables that their server does not offer. */
+  missing: { server: string; name: string }[];
+  problems: string[];
+}
+
+function isTool(value: unknown): value is OfferedTool {
+  const fields = record(value);
+  return typeof fields.name === 'string' && typeof fields.state === 'string';
+}
+
+/** The tool report from a reply. A manifest that does not load comes back as problems only. */
+export function toolReport(reply: Reply): ToolReport | undefined {
+  const fields = record(reply.body);
+  if (reply.status === 422) return { tools: [], missing: [], problems: strings(fields.problems) };
+  if (reply.status !== 200 || !Array.isArray(fields.tools)) return undefined;
+  const missing = Array.isArray(fields.missing) ? fields.missing : [];
+  return {
+    tools: fields.tools.filter(isTool),
+    missing: missing.flatMap((item) => {
+      const { server, name } = record(item);
+      return typeof server === 'string' && typeof name === 'string' ? [{ server, name }] : [];
+    }),
+    problems: strings(fields.problems),
+  };
+}
+
+/** Whether a build must approve descriptions before it can succeed. */
+export function needsApproval(report: ToolReport): boolean {
+  return report.tools.some((tool) => tool.state === 'changed' || tool.state === 'unapproved');
+}

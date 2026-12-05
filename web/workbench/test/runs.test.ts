@@ -9,7 +9,14 @@ import {
   runSummaries,
   traceEvents,
 } from '../app/lib/audit.ts';
-import { appState, buildResult, filePath, fileText } from '../app/lib/authoring.ts';
+import {
+  appState,
+  buildResult,
+  filePath,
+  fileText,
+  needsApproval,
+  toolReport,
+} from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
 import { problem, Service } from '../app/lib/service.ts';
 import { tokenFromFragment } from '../app/lib/session.ts';
@@ -260,4 +267,25 @@ test('run summaries and trace events are read and described', () => {
   expect(describeEvent({ type: 'run_ended', ts: '', reason: 'completed', turns: 2 })).toBe(
     'Run ended: completed after 2 turns',
   );
+});
+
+test('the tool report says when descriptions wait for approval', () => {
+  const tool = { server: 'docs', name: 'read_doc', description: 'Read.', state: 'changed' };
+  const report = toolReport({
+    status: 200,
+    body: { tools: [tool, {}], missing: [{ server: 'docs', name: 'write_doc' }, 3], problems: [] },
+  });
+  expect(report).toEqual({
+    tools: [tool],
+    missing: [{ server: 'docs', name: 'write_doc' }],
+    problems: [],
+  });
+  expect(report !== undefined && needsApproval(report)).toBe(true);
+  expect(needsApproval({ tools: [], missing: [], problems: [] })).toBe(false);
+  expect(toolReport({ status: 422, body: { problems: ['stateway.toml: bad'] } })).toEqual({
+    tools: [],
+    missing: [],
+    problems: ['stateway.toml: bad'],
+  });
+  expect(toolReport({ status: 403, body: {} })).toBeUndefined();
 });

@@ -1,5 +1,13 @@
 import { cn } from '@stateway/ui/lib/utils';
-import { Activity, Boxes, FilePen, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
+import {
+  Activity,
+  Boxes,
+  FilePen,
+  ListChecks,
+  MessagesSquare,
+  UserCheck,
+  Wrench,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router';
 import { Service } from '../lib/service.ts';
@@ -13,7 +21,10 @@ const NAV = [
   { to: '/release', label: 'Release', icon: Boxes },
 ] as const;
 
-const AUTHORING = { to: '/app', label: 'App', icon: FilePen } as const;
+const AUTHORING = [
+  { to: '/app', label: 'App', icon: FilePen },
+  { to: '/tools', label: 'Tools', icon: Wrench },
+] as const;
 
 /** The workbench's pages, with navigation beside them. */
 export default function Shell() {
@@ -25,7 +36,7 @@ export default function Shell() {
       .then((reply) => setAuthoring(reply.status === 200))
       .catch(() => setAuthoring(false));
   }, []);
-  const nav = authoring ? [...NAV, AUTHORING] : NAV;
+  const nav = authoring ? [...NAV, ...AUTHORING] : NAV;
 
   return (
     <div className="flex h-dvh">
