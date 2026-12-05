@@ -34,6 +34,7 @@ __all__ = [
 DECISION_SCHEMA: Final = "stateway.decision.v1"
 ANCHOR_SCHEMA: Final = "stateway.decision.anchor.v1"
 GENESIS_HASH = "sha256:" + "0" * 64
+_READ_BLOCK = 64 * 1024
 
 
 class DecisionLogError(Exception):
@@ -342,6 +343,48 @@ def read_decisions(path: Path) -> Iterator[DecisionRecord]:
             entry = _parse(line)
             if isinstance(entry, DecisionRecord):
                 yield entry
+
+
+def recent_decisions(path: Path, *, limit: int, before: int | None = None) -> list[DecisionRecord]:
+    """The newest ``limit`` records, newest first; with ``before``, only those whose
+    sequence is lower. Reads from the end of the file, so a long log costs what the answer
+    needs. A trailing line without its newline is a write in progress and is left out. A log
+    that doesn't exist yet has no records."""
+    if limit < 1:
+        return []
+    found: list[DecisionRecord] = []
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        return found
+    with stream:
+        position = stream.seek(0, os.SEEK_END)
+        pending = b""
+        complete = False  # Whether ``pending`` ends on an acknowledged line.
+        while position > 0 and len(found) < limit:
+            size = min(_READ_BLOCK, position)
+            position -= size
+            stream.seek(position)
+            pending = stream.read(size) + pending
+            if not complete:
+                end = pending.rfind(b"\n")
+                if end == -1:
+                    continue
+                pending, complete = pending[:end], True
+            lines = pending.split(b"\n")
+            # The first piece may be the tail of a line that starts in an earlier block.
+            pending = lines[0] if position > 0 else b""
+            for raw in reversed(lines[1:] if position > 0 else lines):
+                if not raw:
+                    continue
+                entry = _parse(raw.decode("utf-8"))
+                if isinstance(entry, DecisionAnchor):
+                    return found
+                if before is None or entry.sequence < before:
+                    found.append(entry)
+                    if len(found) == limit:
+                        break
+    return found
 
 
 def verify_decision_lines(lines: Iterable[str]) -> int:

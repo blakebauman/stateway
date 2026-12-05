@@ -27,6 +27,7 @@ from .decision_log import (
     DecisionLogError,
     DecisionRecord,
     read_decisions,
+    recent_decisions,
     verify_decision_lines,
     verify_decision_log,
 )
@@ -133,6 +134,7 @@ __all__ = [
     "load_bundle",
     "load_registry",
     "read_decisions",
+    "recent_decisions",
     "recordable_identifier",
     "recordable_request",
     "replay",
