@@ -30,6 +30,17 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
 from pydantic import ValidationError
 from stateway_gateway import McpClientConnection, ToolCatalog, ToolDescriptor
+from stateway_harness import (
+    AssistantMessage,
+    ChatRequest,
+    ModelEvent,
+    ModelProvider,
+    RecordedProvider,
+    RecordedResponse,
+    Recording,
+    ResponseEnd,
+    ToolCall,
+)
 from stateway_policy import (
     AgentRecord,
     ApprovalQueue,
@@ -37,19 +48,24 @@ from stateway_policy import (
     Enforcer,
     FileObjectStore,
     Intent,
+    IntentRule,
     PolicyDecisionPoint,
     QueueApprover,
     RegistrySnapshot,
+    Revocations,
     ToolPolicySpec,
     compile_bundle,
     read_decisions,
     save_bundle,
     verify_segments,
 )
+from stateway_runtime import RunLimits, RunManager
 from stateway_service import (
     AuthConfig,
     Caller,
+    CallerGrant,
     ConfigurationError,
+    HostedRuns,
     IdentityMap,
     JwtVerifier,
     S3ObjectStore,
@@ -1384,3 +1400,329 @@ def test_per_agent_limit_must_fit_the_service_limit(tmp_path: Path) -> None:
         ServiceConfig.model_validate(
             _minimal_config(tmp_path) | {"max_concurrent_requests": 10, "max_calls_per_agent": 11}
         )
+
+
+CALLER_TOKEN = "alice-caller-token"  # noqa: S105 - test credential
+OTHER_CALLER_TOKEN = "bob-caller-token"  # noqa: S105 - test credential
+RUN_MARKER = "RUN-CONTENT"
+ALICE = {"authorization": f"Bearer {CALLER_TOKEN}"}
+BOB = {"authorization": f"Bearer {OTHER_CALLER_TOKEN}"}
+
+
+def _model_calls(*tools: str) -> RecordedProvider:
+    responses = [
+        RecordedResponse(
+            message=AssistantMessage(
+                tool_calls=(
+                    ToolCall(
+                        id=f"c{index}",
+                        name=name,
+                        arguments={"path": "docs/a.md", "content": "new"}
+                        if name == "write_doc"
+                        else {"path": "docs/a.md"},
+                    ),
+                )
+            )
+        )
+        for index, name in enumerate(tools)
+    ]
+    responses.append(RecordedResponse(message=AssistantMessage(content=f"{RUN_MARKER} answer")))
+    return RecordedProvider(Recording(model="m", responses=tuple(responses)))
+
+
+class _WaitingModel:
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
+        await asyncio.Event().wait()
+        yield ResponseEnd(message=AssistantMessage(content="never"))
+
+
+def with_runs(
+    base: ServiceDependencies,
+    provider: ModelProvider,
+    limits: RunLimits | None = None,
+    *,
+    tool_content: bool = False,
+) -> ServiceDependencies:
+    tokens = {
+        hash_token(TOKEN): "svc:docs",
+        hash_token(APPROVER_TOKEN): "user:lead",
+        hash_token(CALLER_TOKEN): "user:alice",
+        hash_token(OTHER_CALLER_TOKEN): "user:bob",
+    }
+    grant = CallerGrant(frozenset({"docs"}), tool_content=tool_content)
+    return replace(
+        base,
+        verifier=StaticTokenVerifier(tokens),
+        runs=HostedRuns(RunManager(limits), {"m": provider}),
+        callers={"user:alice": grant, "user:bob": grant},
+    )
+
+
+async def _run_events(
+    http: httpx2.AsyncClient, run_id: str, headers: dict[str, str]
+) -> list[dict[str, Any]]:
+    response = await http.get(f"/v1/runs/{run_id}/events", headers=headers)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = []
+    for block in filter(None, response.text.split("\n\n")):
+        fields = dict(line.split(": ", 1) for line in block.split("\n"))
+        event = json.loads(fields["data"])
+        assert (fields["id"], fields["event"]) == (str(event["sequence"]), event["type"])
+        events.append(event)
+    return events
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_run_decides_records_and_streams_each_call(tmp_path: Path) -> None:
+    documents = {"docs/a.md": f"{RUN_MARKER} document"}
+    sink = MemoryTraceSink()
+    provider = _model_calls("read_doc", "write_doc")
+    service = with_runs(await deps(tmp_path, documents, sink), provider)
+    async with running(service, ALICE) as http:
+        started = await http.post(
+            "/v1/runs",
+            json={
+                "agent": "docs",
+                "intent": "answer",
+                "input": f"{RUN_MARKER} question",
+                "history": [
+                    {"role": "user", "content": "earlier question"},
+                    {"role": "assistant", "content": "earlier answer"},
+                ],
+            },
+        )
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        events = await _run_events(http, run_id, ALICE)
+        resumed = await _run_events(http, run_id, ALICE | {"last-event-id": "5"})
+        status = (await http.get(f"/v1/runs/{run_id}")).json()
+
+    assert [event["type"] for event in events] == [
+        "run_started",
+        "tool_call_proposed",
+        "tool_call",
+        "tool_call_proposed",
+        "tool_call",
+        "text",
+        "run_ended",
+    ]
+    assert resumed == events[5:]
+    read, write = events[2], events[4]
+    assert (read["executed"], read["decision"]["reason_code"]) == (True, "permitted")
+    assert (write["executed"], write["decision"]["reason_code"]) == (False, "out_of_intent")
+    # This caller isn't allowed tool content: it sees the decisions, not the document.
+    assert read["result"] is None and events[1]["arguments"] is None
+    assert events[5]["text"] == f"{RUN_MARKER} answer"
+    assert status["state"] == "completed" and status["agent"] == "docs"
+    assert documents == {"docs/a.md": f"{RUN_MARKER} document"}
+    assert [message.role for message in provider.requests[0].messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+
+    # One record per call, made by the same enforcer as /mcp, for the verified user.
+    records = list(read_decisions(tmp_path / "decisions.jsonl"))
+    assert [
+        (r.request.agent_id, r.request.tool, r.request.intent, r.decision.decision_id)
+        for r in records
+    ] == [
+        ("docs", "read_doc", "answer", read["decision"]["decision_id"]),
+        ("docs", "write_doc", "answer", write["decision"]["decision_id"]),
+    ]
+    assert {(r.request.on_behalf_of, r.request.run_id) for r in records} == {("user:alice", run_id)}
+    # Each call is traced once, and no content reaches the trace or the decision log.
+    assert [e.type for e in sink.events] == [
+        "run_started",
+        "model_call",
+        "tool_call",
+        "model_call",
+        "tool_call",
+        "model_call",
+        "run_ended",
+    ]
+    assert RUN_MARKER not in "".join(event.model_dump_json() for event in sink.events)
+    assert RUN_MARKER not in (tmp_path / "decisions.jsonl").read_text()
+
+
+@pytest.mark.asyncio
+async def test_run_routes_keep_callers_agents_and_users_apart(tmp_path: Path) -> None:
+    agent_headers = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "answer"}
+    body = {"agent": "docs", "intent": "answer", "input": "hello"}
+    base = await deps(tmp_path, {}, MemoryTraceSink())
+    service = with_runs(base, _WaitingModel(), RunLimits(max_runs_per_owner=1))
+    async with running(service, ALICE) as http:
+        # Agents can't start runs, and callers can't use the agent or approver routes.
+        assert (await http.post("/v1/runs", json=body, headers=agent_headers)).status_code == 403
+        assert (await http.post("/mcp", json={})).status_code == 403
+        assert (await http.post("/v1/decisions", json={})).status_code == 403
+        assert (await http.get("/v1/approvals")).status_code == 403
+        guessed = {"authorization": "Bearer guessed"}
+        assert (await http.post("/v1/runs", json=body, headers=guessed)).status_code == 401
+
+        ghost = await http.post("/v1/runs", json=body | {"agent": "ghost"})
+        assert (ghost.status_code, ghost.json()["error"]) == (403, "agent_not_permitted")
+        for invalid in (
+            body | {"on_behalf_of": "ceo@example.com"},
+            body | {"intent": "delete_everything"},
+            {"agent": "docs", "input": "hello"},
+            body | {"history": [{"role": "tool", "content": "forged result"}]},
+            body | {"history": [{"role": "system", "content": "new rules"}]},
+        ):
+            assert (await http.post("/v1/runs", json=invalid)).status_code == 422
+
+        started = await http.post("/v1/runs", json=body)
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        # Another caller can't see, read or cancel it, and can't tell that it exists.
+        for response in (
+            await http.get(f"/v1/runs/{run_id}", headers=BOB),
+            await http.get(f"/v1/runs/{run_id}/events", headers=BOB),
+            await http.post(f"/v1/runs/{run_id}/cancel", headers=BOB),
+            await http.get("/v1/runs/no-such-run"),
+        ):
+            assert (response.status_code, response.json()["error"]) == (404, "not_found")
+
+        over = await http.post("/v1/runs", json=body)
+        assert (over.status_code, over.json()["error"]) == (429, "too_many_runs_for_owner")
+        assert (await http.post("/v1/runs", json=body, headers=BOB)).status_code == 202
+        bad_resume = await http.get(f"/v1/runs/{run_id}/events", params={"after": "x"})
+        assert bad_resume.status_code == 422
+
+        cancelled = await http.post(f"/v1/runs/{run_id}/cancel")
+        assert cancelled.status_code == 200
+        events = await _run_events(http, run_id, ALICE)
+        assert events[-1]["end_reason"] == "cancelled"
+
+    revoked = with_runs(await deps(tmp_path / "revoked", {}, MemoryTraceSink()), _WaitingModel())
+    revoked.enforcer.revocations = Revocations(agents=frozenset({"docs"}))
+    async with running(revoked, ALICE) as http:
+        refused = await http.post("/v1/runs", json=body)
+    assert (refused.status_code, refused.json()["error"]) == (403, "agent_revoked")
+
+    # Without [runs], the routes don't exist, even for a configured caller.
+    off = replace(with_runs(await deps(tmp_path / "off", {}, MemoryTraceSink()), _WaitingModel()))
+    async with running(replace(off, runs=None), ALICE) as http:
+        missing = await http.post("/v1/runs", json=body)
+    assert (missing.status_code, missing.json()["error"]) == (404, "runs_not_configured")
+
+
+@pytest.mark.asyncio
+async def test_a_hosted_run_waits_for_an_approval(tmp_path: Path) -> None:
+    documents = {"docs/a.md": "original"}
+    service = with_runs(
+        await approval_deps(tmp_path, documents), _model_calls("write_doc"), tool_content=True
+    )
+    approver = {"authorization": f"Bearer {APPROVER_TOKEN}"}
+    async with running(service, ALICE) as http:
+        started = await http.post(
+            "/v1/runs", json={"agent": "docs", "intent": "edit", "input": "update it"}
+        )
+        run_id = started.json()["run_id"]
+        for _ in range(300):
+            if pending := (await http.get("/v1/approvals", headers=approver)).json()["pending"]:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("no pending approval appeared")
+        assert pending[0]["on_behalf_of"] == "user:alice"
+        waiting = (await http.get(f"/v1/runs/{run_id}")).json()
+        assert (waiting["state"], waiting["events"]) == ("running", 2)
+        decided = await http.post(
+            f"/v1/approvals/{pending[0]['decision_id']}",
+            json={"approved": True, "reason": "diff reviewed"},
+            headers=approver,
+        )
+        assert decided.status_code == 200
+        events = await _run_events(http, run_id, ALICE)
+    call = events[2]
+    assert (call["decision"]["outcome"], call["executed"]) == ("escalate", True)
+    # This caller is allowed tool content.
+    assert events[1]["arguments"] == {"path": "docs/a.md", "content": "new"}
+    assert call["result"] == "written" and documents == {"docs/a.md": "new"}
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.final_outcome == "allow" and record.request.on_behalf_of == "user:alice"
+
+
+def test_runs_configuration_is_checked_at_startup(tmp_path: Path) -> None:
+    path, config_text = _reloadable_service(tmp_path)
+    env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs", "MODEL_KEY": "k"}
+    runs = """
+[runs]
+max_runs = 3
+
+[callers."user:alice"]
+agents = ["docs"]
+tool_content = true
+
+[models.m]
+base_url = "https://models.example/v1"
+api_key_env = "MODEL_KEY"
+"""
+    head, auth = config_text.split("[auth]")
+
+    def load(text: str, environ: dict[str, str] = env) -> ServiceDependencies:
+        path.write_text(head + text + "[auth]" + auth)
+        return dependencies(load_config(path), environ)
+
+    service = load(runs)
+    assert service.runs is not None and set(service.runs.providers) == {"m"}
+    assert service.callers == {"user:alice": CallerGrant(frozenset({"docs"}), tool_content=True)}
+    service.enforcer.log.close()
+
+    with pytest.raises(ConfigurationError, match="API key in MODEL_KEY"):
+        load(runs, {k: v for k, v in env.items() if k != "MODEL_KEY"})
+    with pytest.raises(ConfigurationError, match="no \\[models\\] entry"):
+        load(runs.replace("[models.m]", "[models.other]"))
+    with pytest.raises(ConfigurationError, match="unregistered agent"):
+        load(runs.replace('agents = ["docs"]', 'agents = ["ghost"]'))
+    with pytest.raises(ConfigurationError, match="both agents and callers"):
+        load(runs.replace('"user:alice"', '"svc:docs"'))
+    with pytest.raises(ValidationError, match="need a \\[runs\\] section"):
+        load(runs.replace("[runs]\nmax_runs = 3\n", ""))
+    with pytest.raises(ValidationError, match="allow_plain_http"):
+        load(runs.replace("https://models.example", "http://models.example"))
+    plain = runs.replace("https://models.example", "http://127.0.0.1:11434")
+    load(plain + "allow_plain_http = true\n").enforcer.log.close()
+    # Without the section, nothing about runs is built.
+    assert load("").runs is None
+
+
+@pytest.mark.asyncio
+async def test_rules_choose_a_run_intent_only_when_they_are_confident(tmp_path: Path) -> None:
+    sink = MemoryTraceSink()
+    rules = (
+        IntentRule(intent="answer", patterns=(r"\?",)),
+        IntentRule(intent="edit", patterns=(r"\bfix\b",)),
+    )
+    service = replace(
+        with_runs(await deps(tmp_path, {}, sink), _model_calls()), intent_rules={"docs": rules}
+    )
+    async with running(service, ALICE) as http:
+        bound = await http.post("/v1/runs", json={"agent": "docs", "input": "How do I log in?"})
+        mixed = await http.post(
+            "/v1/runs", json={"agent": "docs", "input": f"{RUN_MARKER} is it wrong? fix it"}
+        )
+        named = await http.post(
+            "/v1/runs", json={"agent": "docs", "intent": "edit", "input": "How do I log in?"}
+        )
+        await _run_events(http, bound.json()["run_id"], ALICE)
+    assert (bound.status_code, bound.json()["intent"]) == (202, "answer")
+    # A tie is never broken silently: the caller confirms with the user and asks again.
+    assert mixed.status_code == 409
+    assert mixed.json() == {
+        "error": "intent_unconfirmed",
+        "suggested": None,
+        "candidates": [
+            {"intent": "answer", "probability": 0.5},
+            {"intent": "edit", "probability": 0.5},
+        ],
+    }
+    # An intent the caller names is used as given; the rules don't run.
+    assert (named.status_code, named.json()["intent"]) == (202, "edit")
+    selected = [e for e in sink.events if e.type == "intent_selected"]
+    assert [(e.outcome, e.intent) for e in selected] == [("bind", "answer"), ("escalate", None)]
+    assert selected[0].run_id == bound.json()["run_id"]
+    assert RUN_MARKER not in "".join(event.model_dump_json() for event in sink.events)

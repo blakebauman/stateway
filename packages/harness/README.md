@@ -44,6 +44,13 @@ The governed agent loop. Each turn it:
 
   The read timeout (330 seconds by default) must outlast the service's approval timeout.
 
+- `Agent.run(prompt, session, history=..., observer=...)` takes two optional arguments.
+  `history` is earlier user and assistant text from the same conversation, which the caller
+  holds; it can't carry tool calls. `observer` is called with each `AgentEvent` as it happens:
+  `TextEmitted`, `ToolCallProposed` before a call is decided, and `ToolCallFinished` with the
+  decision and what the model received. Events carry content, so keep them out of traces and
+  logs.
+
 See [examples/governed_docs/run.py](../../examples/governed_docs/run.py) for full wiring.
 
 Format: [docs/formats.md](docs/formats.md).

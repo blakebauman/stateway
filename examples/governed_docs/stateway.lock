@@ -1,0 +1,20 @@
+{
+  "format": "stateway.lock.v1",
+  "tools": {
+    "list_docs": {
+      "server": "docs",
+      "owner": "docs-team",
+      "digest": "sha256:d3769d22d006a156064e313885da672ab7b8098c47cd8bb00b212626acbf386c"
+    },
+    "read_doc": {
+      "server": "docs",
+      "owner": "docs-team",
+      "digest": "sha256:228a8c9affd965b8f180600dd88ef0a7f25c703fe32c5a0b516f7f2980f3784f"
+    },
+    "write_doc": {
+      "server": "docs",
+      "owner": "docs-team",
+      "digest": "sha256:6ca43b8ef287f2971a6269198f03b82973ec98c23d1e4b29f146ad2335665650"
+    }
+  }
+}

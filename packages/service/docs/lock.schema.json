@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "LockedTool": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "server": {
+          "title": "Server",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "owner",
+        "digest"
+      ],
+      "title": "LockedTool",
+      "type": "object"
+    },
+    "_Name": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "stateway.lock.v1",
+      "default": "stateway.lock.v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "tools": {
+      "additionalProperties": {
+        "$ref": "#/$defs/LockedTool"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_Name"
+      },
+      "title": "Tools",
+      "type": "object"
+    }
+  },
+  "title": "ToolLock",
+  "type": "object"
+}

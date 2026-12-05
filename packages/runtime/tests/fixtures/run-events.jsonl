@@ -1,0 +1,5 @@
+{"schema":"stateway.run.v1","run_id":"run_1","sequence":1,"type":"run_started","agent_id":"docs","intent":"answer"}
+{"schema":"stateway.run.v1","run_id":"run_1","sequence":2,"type":"tool_call_proposed","turn":1,"call_id":"c0","tool":"read_doc","arguments":{"path":"docs/oncall.md"}}
+{"schema":"stateway.run.v1","run_id":"run_1","sequence":3,"type":"tool_call","turn":1,"call_id":"c0","tool":"read_doc","decision":{"decision_id":"dec_1","outcome":"allow","reason_code":"permitted","policy_ids":["agent:docs/intent:answer/allow:read_doc"],"message":"allow (permitted)"},"executed":true,"is_error":false,"result":"On-call rotates weekly."}
+{"schema":"stateway.run.v1","run_id":"run_1","sequence":4,"type":"text","turn":2,"text":"It rotates weekly."}
+{"schema":"stateway.run.v1","run_id":"run_1","sequence":5,"type":"run_ended","end_reason":"completed","turns":2,"input_tokens":120,"output_tokens":9,"error":null}

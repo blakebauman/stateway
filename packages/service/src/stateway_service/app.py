@@ -7,6 +7,9 @@ Routes:
 - ``POST /v1/decisions``: decide and record for enforcement points that run their own tools.
 - ``/mcp``: stateless MCP over Streamable HTTP. Each agent sees only its visible tools, and
   every call is decided and recorded before it is forwarded.
+- ``POST /v1/runs``, ``GET /v1/runs/{run_id}``, ``GET /v1/runs/{run_id}/events`` and
+  ``POST /v1/runs/{run_id}/cancel``: hosted runs for verified callers (ADR-0009). They answer
+  404 unless hosted runs are configured.
 
 The agent is always the verified caller. With ``[auth] intent_claim``, the session intent
 comes from the verified token, and a request naming another intent is denied as
@@ -16,45 +19,50 @@ session. Either way it is checked against the agent's declared intents.
 """
 
 import asyncio
-import json
 import logging
 import os
 import signal
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
+import uuid
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from time import monotonic
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server.lowlevel.server import Server
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
+from stateway_harness import Session
 from stateway_policy import (
-    SKILL_TOOL,
     ApprovalConflict,
     ApprovalQueue,
     DecisionLogError,
     DecisionRequest,
     Enforcer,
+    IntentBands,
+    IntentRule,
     PolicyDecisionPoint,
     Revocations,
+    RuleDecider,
     SegmentShipper,
+    select_intent,
 )
-from stateway_skills import SkillBundle, SkillError
-from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
+from stateway_runtime import RunLimitExceeded, RunNotFound
+from stateway_skills import SkillBundle
+from stateway_telemetry import IntentSelected, TraceRecorder
 
+from .calls import CallContext, ToolCalls
 from .identity import IdentityMap, IdentityVerifier
+from .runs import CallerGrant, HostedRuns, RunRequest, build_agent, sse, status_body
 
 __all__ = [
     "DECISION_META",
@@ -71,7 +79,9 @@ _APPROVER_KEY = "stateway_approver"
 _APPROVER_SUBJECT_KEY = "stateway_approver_subject"
 _USER_KEY = "stateway_on_behalf_of"
 _INTENT_KEY = "stateway_intent"
+_CALLER_KEY = "stateway_caller"
 _APPROVER_PATHS = ("/v1/approvals",)
+_RUN_PATH = "/v1/runs"
 DECISION_META = "stateway_decision"
 """The ``_meta`` key under which ``/mcp`` results carry the decision that governed the call."""
 
@@ -101,15 +111,31 @@ class PolicyState:
     allowlists: Mapping[str, frozenset[str]] | None = None
     identities: IdentityMap | None = None
     approvers: Mapping[str, str] | None = None
+    callers: Mapping[str, CallerGrant] | None = None
+    intent_rules: Mapping[str, Sequence[IntentRule]] | None = None
 
 
 @dataclass(slots=True)
 class _Principals:
-    """Who may call: agent identities and approvers. The middleware reads it per request,
-    so a reload that swaps it applies to the next request."""
+    """Who may call: agent identities, approvers and run callers. The middleware reads it per
+    request, so a reload that swaps it applies to the next request."""
 
     identities: IdentityMap
     approvers: Mapping[str, str]
+    callers: Mapping[str, CallerGrant]
+
+
+@dataclass(frozen=True, slots=True)
+class _RunCaller:
+    subject: str
+    user: str
+    """The verified user the run acts for: the caller itself, or the user its token names."""
+    grant: CallerGrant
+
+    @property
+    def owner(self) -> str:
+        # One service caller acts for many users; each sees only the runs started for them.
+        return f"{self.subject}\x00{self.user}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +176,14 @@ class ServiceDependencies:
     """Longest an upstream tool call may run before it becomes an error result."""
     approval_retention: timedelta | None = None
     """Delete decided approval rows older than this, hourly. None keeps them."""
+    runs: HostedRuns | None = None
+    """Hosted runs. None leaves the run routes answering 404."""
+    callers: Mapping[str, CallerGrant] | None = None
+    """Verified subjects allowed to start hosted runs, and the agents each may run."""
+    intent_rules: Mapping[str, Sequence[IntentRule]] | None = None
+    """Per agent, the rules that choose a hosted run's intent when the caller names none."""
+    intent_bands: IntentBands | None = None
+    """Confidence needed to bind or refuse an intent. None uses the defaults."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -162,8 +196,9 @@ class ApprovalDecisionBody(BaseModel):
 class _Identity:
     """Pure ASGI middleware: verify every non-public HTTP request and attach the principal.
 
-    A verified subject is either an agent or an approver, never both (configuration
-    enforces this). Approvers may only use the approval routes; agents may not use them.
+    A verified subject is never both an agent and an approver, or both an agent and a run
+    caller (configuration enforces this). Approvers may only use the approval routes, run
+    callers only the run routes, and agents neither.
     """
 
     def __init__(
@@ -193,14 +228,19 @@ class _Identity:
             if caller is not None and caller.on_behalf_of is None
             else None
         )
-        if agent is None and approver is None:
+        grant = principals.callers.get(caller.subject) if caller is not None else None
+        if agent is None and approver is None and grant is None:
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
-        wants_approvals = scope["path"].startswith(_APPROVER_PATHS)
-        if (wants_approvals and approver is None) or (not wants_approvals and agent is None):
+        path: str = scope["path"]
+        wants_approvals = path.startswith(_APPROVER_PATHS)
+        wants_runs = path == _RUN_PATH or path.startswith(_RUN_PATH + "/")
+        needed = approver if wants_approvals else grant if wants_runs else agent
+        if needed is None:
             await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
             return
-        if not wants_approvals and self._require_bound_intent and caller and not caller.intent:
+        on_agent_route = not wants_approvals and not wants_runs
+        if on_agent_route and self._require_bound_intent and caller and not caller.intent:
             # An agent token must bind the intent; otherwise it could choose one per call.
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
@@ -213,6 +253,11 @@ class _Identity:
         state[_APPROVER_KEY] = approver
         state[_APPROVER_SUBJECT_KEY] = caller.subject if approver is not None and caller else None
         state[_USER_KEY] = caller.on_behalf_of if caller is not None else None
+        state[_CALLER_KEY] = (
+            _RunCaller(caller.subject, caller.on_behalf_of or caller.subject, grant)
+            if caller is not None and grant is not None
+            else None
+        )
         state[_INTENT_KEY] = caller.intent if caller is not None else None
         await self._app(scope, receive, send)
 
@@ -305,44 +350,6 @@ async def _too_large(scope: Scope, receive: Receive, send: Send) -> None:
     await JSONResponse({"error": "body_too_large"}, status_code=413)(scope, receive, send)
 
 
-_SKILL_SCHEMA: dict[str, JsonValue] = {
-    "type": "object",
-    "properties": {"skill": {"type": "string", "minLength": 1, "maxLength": 64}},
-    "required": ["skill"],
-    "additionalProperties": False,
-}
-
-
-def _one_line(text: str, limit: int = 200) -> str:
-    """Skill descriptions come from other teams: keep each to one bounded line."""
-    flat = " ".join(text.split())
-    return flat if len(flat) <= limit else flat[: limit - 1] + "…"
-
-
-def _skill_tool(skills: SkillBundle, assigned: tuple[str, ...]) -> types.Tool | None:
-    summaries = skills.summaries(assigned)
-    if not summaries:
-        return None
-    listing = "\n".join(f"- {_one_line(s.name, 64)}: {_one_line(s.description)}" for s in summaries)
-    return types.Tool(
-        name=SKILL_TOOL,
-        description=f"Load the full instructions for one of these skills:\n{listing}",
-        input_schema=_SKILL_SCHEMA,
-    )
-
-
-def _skill_result(skills: SkillBundle, name: object) -> types.CallToolResult:
-    if not isinstance(name, str):
-        return _error("load_skill needs a skill name")
-    try:
-        body = skills.body(name)
-    except (SkillError, OSError) as error:
-        # The detail can name files on this host; it goes to the operator's log only.
-        _log.warning("Skill %r could not be served: %s", name[:64], error)
-        return _error("Skill unavailable")
-    return types.CallToolResult(content=[types.TextContent(type="text", text=body)])
-
-
 def _error(text: str) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=True)
 
@@ -363,158 +370,55 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         connections={},
         call_timeout_seconds=deps.tool_timeout_seconds,
     )
-    principals = _Principals(deps.identities, dict(deps.approvers or {}))
-    in_flight: dict[str, int] = {}
-
-    @contextmanager
-    def call_slot(agent: str) -> Iterator[tuple[str, str] | None]:
-        """Count one call in flight for ``agent``. Yields a denial when it has too many."""
-        limit = deps.max_calls_per_agent
-        if limit is not None and in_flight.get(agent, 0) >= limit:
-            yield ("too_many_calls", f"Agent {agent!r} already has {limit} calls in flight")
-            return
-        in_flight[agent] = in_flight.get(agent, 0) + 1
-        try:
-            yield None
-        finally:
-            in_flight[agent] -= 1
-            if not in_flight[agent]:
-                del in_flight[agent]
-
+    principals = _Principals(deps.identities, dict(deps.approvers or {}), dict(deps.callers or {}))
+    calls = ToolCalls(
+        gateway,
+        deps.enforcer,
+        deps.telemetry,
+        tenant_id=deps.tenant_id,
+        skills=deps.skills,
+        max_calls_per_agent=deps.max_calls_per_agent,
+    )
+    intent_rules: dict[str, Sequence[IntentRule]] = dict(deps.intent_rules or {})
     connections: dict[str, McpClientConnection] = {}
     reload_lock = asyncio.Lock()
     last_reload: dict[str, bool | None] = {"ok": None}
-    # The served skill bundle; a reload swaps it with the rest of the policy state.
-    served: dict[str, SkillBundle | None] = {"skills": deps.skills}
 
     async def list_tools(
         ctx: Any, params: types.PaginatedRequestParams | None
     ) -> types.ListToolsResult:
         agent = _agent(ctx.request)
-        visible = gateway.visible_tools(agent) if agent is not None else []
-        tools = [
-            types.Tool(
-                name=entry.name,
-                description=entry.descriptor.description,
-                input_schema=dict(entry.descriptor.input_schema),
-            )
-            for entry in visible
-        ]
-        record = deps.enforcer.pdp.bundle.registry.agent(agent) if agent is not None else None
-        skills = served["skills"]
-        if skills is not None and record is not None and record.skills:
-            skill_tool = _skill_tool(skills, record.skills)
-            if skill_tool is not None:
-                tools.append(skill_tool)
-        return types.ListToolsResult(tools=tools)
+        return types.ListToolsResult(tools=calls.tools(agent) if agent is not None else [])
 
     async def call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         agent = _agent(ctx.request)
         if agent is None:
             return _error("Unauthenticated")
-        with call_slot(agent) as busy:
-            return await governed_call(ctx, params, agent, busy)
-
-    async def governed_call(
-        ctx: Any,
-        params: types.CallToolRequestParams,
-        agent: str,
-        busy: tuple[str, str] | None,
-    ) -> types.CallToolResult:
-        started = monotonic()
-        arguments: dict[str, JsonValue] = dict(params.arguments or {})
-        # load_skill is served from the skill bundle, not an upstream; policy decides which
-        # skills an agent may load.
-        skills = served["skills"]
-        skill_call = skills is not None and params.name == SKILL_TOOL
-        entry = None if skill_call else gateway.catalog.get(params.name)
-        # Visibility first: a hidden tool's schema is never consulted, so its parameters
-        # cannot be learned from validation errors.
-        rejection: tuple[str, str] | None = (
-            None if skill_call else gateway.denial(agent, params.name)
-        )
-        schema = _SKILL_SCHEMA if skill_call else entry.descriptor.input_schema if entry else None
-        errors: list[str] = []
-        if rejection is None and schema is not None:
-            validator = Draft202012Validator(schema)
-            errors = [e.message for e in validator.iter_errors(arguments)][:10]
-            if errors:
-                # Recorded with a generic reason: validation messages can echo argument values.
-                rejection = ("invalid_arguments", "Arguments do not match the tool schema")
-        declared: Mapping[str, str] = (
-            {"skill": "string"} if skill_call else entry.policy_inputs if entry else {}
-        )
-        inputs: dict[str, str | int] = {}
-        for name, kind in declared.items():
-            value = arguments.get(name)
-            if (kind in ("string", "path") and isinstance(value, str)) or (
-                kind == "long" and isinstance(value, int) and not isinstance(value, bool)
-            ):
-                inputs[name] = value
         headers = getattr(ctx.request, "headers", None)
         asked = headers.get("stateway-intent") if headers is not None else None
         intent, mismatch = _intent(ctx.request, asked or None)
-        rejection = busy or mismatch or rejection
-        request = DecisionRequest(
-            agent_id=agent,
-            tool=params.name,
-            intent=intent or "unspecified",
-            inputs=inputs,
-            on_behalf_of=_user(ctx.request),
-            tenant_id=deps.tenant_id,
-            run_id=_header(ctx.request, "stateway-run-id", "unknown"),
-            call_id=str(ctx.request_id or "unknown"),
-        )
         try:
-            enforcement = await deps.enforcer.enforce(
-                request, hidden=rejection, arguments=arguments
-            )
-        except DecisionLogError:
-            return _error("Denied: the decision could not be recorded")
-        detail = f"; {json.dumps(errors)}" if errors else ""
-        result = _error(
-            f"Denied: {enforcement.explain()}{detail} (decision {enforcement.decision.decision_id})"
-        )
-        if enforcement.allowed and skill_call and skills is not None:
-            result = _skill_result(skills, arguments.get("skill"))
-        elif enforcement.allowed:
-            outcome = await gateway.call(agent, params.name, arguments)
-            result = types.CallToolResult(
-                content=[types.TextContent(type="text", text=outcome.text)],
-                is_error=outcome.is_error,
-            )
-        # The decision travels with the result, so a client such as the harness can report
-        # what the service decided without deciding again.
-        result.meta = {
-            DECISION_META: {
-                "decision_id": enforcement.decision.decision_id,
-                "outcome": enforcement.decision.outcome,
-                "final_outcome": enforcement.final_outcome,
-                "reason_code": enforcement.decision.reason_code,
-                "policy_ids": list(enforcement.decision.policy_ids),
-                "message": enforcement.explain(),
-            }
-        }
-        try:
-            turn = max(1, int(_header(ctx.request, "stateway-turn", "1")))
+            turn = int(_header(ctx.request, "stateway-turn", "1"))
         except ValueError:
             turn = 1
-        deps.telemetry.emit(
-            ToolCallTraced(
-                run_id=safe_identifier(request.run_id or "unknown"),
-                tenant_id=request.tenant_id[:128] or "default",
+        outcome = await calls.call(
+            CallContext(
+                agent=agent,
+                intent=intent,
+                on_behalf_of=_user(ctx.request),
+                run_id=_header(ctx.request, "stateway-run-id", "unknown"),
+                call_id=str(ctx.request_id or "unknown"),
                 turn=turn,
-                call_id=safe_identifier(request.call_id or "unknown"),
-                tool=safe_identifier(params.name or "unknown"),
-                decision_id=enforcement.decision.decision_id,
-                outcome=enforcement.decision.outcome,
-                reason_code=enforcement.decision.reason_code,
-                policy_ids=enforcement.decision.policy_ids,
-                executed=enforcement.allowed,
-                is_error=bool(result.is_error),
-                duration_ms=int((monotonic() - started) * 1000),
-            )
+                rejection=mismatch,
+            ),
+            params.name,
+            params.arguments or {},
         )
+        result = types.CallToolResult(
+            content=[types.TextContent(type="text", text=outcome.text)], is_error=outcome.is_error
+        )
+        if outcome.decision is not None:
+            result.meta = {DECISION_META: dict(outcome.decision)}
         return result
 
     mcp_server: Server[Any] = Server("stateway", on_list_tools=list_tools, on_call_tool=call_tool)
@@ -583,7 +487,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             **body.model_dump(exclude={"intent"}),
         )
         try:
-            with call_slot(agent) as busy:
+            with calls.slot(agent) as busy:
                 enforcement = await deps.enforcer.enforce(decision_request, hidden=busy or mismatch)
         except DecisionLogError:
             return JSONResponse({"error": "audit_unavailable"}, status_code=503)
@@ -648,6 +552,141 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             {"decision_id": decision_id, "status": "approved" if body.approved else "denied"}
         )
 
+    def _run_caller(request: Request) -> _RunCaller | None:
+        caller = getattr(request.state, _CALLER_KEY, None)
+        return caller if isinstance(caller, _RunCaller) else None
+
+    async def start_run(request: Request) -> Response:
+        runs, caller = deps.runs, _run_caller(request)
+        if runs is None or caller is None:
+            return JSONResponse({"error": "runs_not_configured"}, status_code=404)
+        try:
+            body = RunRequest.model_validate_json(await request.body())
+        except ValidationError as error:
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [list(e["loc"]) for e in error.errors()]},
+                status_code=422,
+            )
+        bundle = deps.enforcer.pdp.bundle
+        record = bundle.registry.agent(body.agent)
+        if record is None or body.agent not in caller.grant.agents:
+            # An agent that doesn't exist and one this caller may not run look the same.
+            return JSONResponse({"error": "agent_not_permitted"}, status_code=403)
+        if body.agent in deps.enforcer.revocations.agents:
+            return JSONResponse({"error": "agent_revoked"}, status_code=403)
+        run_id = f"run_{uuid.uuid4().hex}"
+        intent, mismatch = _intent(request, body.intent)
+        if mismatch is not None:
+            return JSONResponse({"error": mismatch[0]}, status_code=403)
+        if intent is None and (rules := intent_rules.get(record.agent_id)):
+            # The caller named no intent: a typed decision chooses one, or declines to
+            # (ADR-0006). The request text is used here and recorded nowhere.
+            selection = await select_intent(
+                record, body.input, RuleDecider(rules), deps.intent_bands or IntentBands()
+            )
+            deps.telemetry.emit(
+                IntentSelected(
+                    run_id=run_id,
+                    tenant_id=deps.tenant_id,
+                    agent_id=record.agent_id,
+                    outcome=selection.outcome,
+                    intent=selection.intent,
+                    probability=round(selection.choice.probability, 6),
+                    decider_version=selection.choice.decider_version[:128],
+                )
+            )
+            if selection.outcome == "refuse":
+                return JSONResponse({"error": "intent_refused"}, status_code=403)
+            if selection.outcome == "escalate":
+                # Not confident enough to bind: the caller confirms with the user and
+                # starts the run again, naming the intent.
+                return JSONResponse(
+                    {
+                        "error": "intent_unconfirmed",
+                        "suggested": selection.intent,
+                        "candidates": [
+                            {"intent": name, "probability": round(probability, 6)}
+                            for name, probability in selection.choice.probabilities
+                        ],
+                    },
+                    status_code=409,
+                )
+            intent = selection.intent
+        if intent is None or intent not in {declared.name for declared in record.intents}:
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [["intent"]]}, status_code=422
+            )
+        provider = runs.providers.get(record.model)
+        if provider is None:
+            return JSONResponse({"error": "model_not_configured"}, status_code=503)
+        session = Session(
+            intent=intent, run_id=run_id, tenant_id=deps.tenant_id, on_behalf_of=caller.user
+        )
+        agent = build_agent(
+            record,
+            provider,
+            calls,
+            deps.telemetry,
+            session,
+            policy_bundle_digest=bundle.digest,
+            max_turns=runs.max_turns,
+        )
+        try:
+            status = runs.manager.start(
+                agent,
+                body.input,
+                session,
+                agent_id=record.agent_id,
+                owner=caller.owner,
+                history=body.turns(),
+                tool_content=caller.grant.tool_content,
+            )
+        except RunLimitExceeded as limit:
+            return JSONResponse({"error": limit.code}, status_code=429)
+        return JSONResponse(status_body(status), status_code=202)
+
+    async def run_status(request: Request) -> Response:
+        runs, caller = deps.runs, _run_caller(request)
+        if runs is None or caller is None:
+            return JSONResponse({"error": "runs_not_configured"}, status_code=404)
+        try:
+            status = runs.manager.status(request.path_params["run_id"], caller.owner)
+        except RunNotFound:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return JSONResponse(status_body(status))
+
+    async def cancel_run(request: Request) -> Response:
+        runs, caller = deps.runs, _run_caller(request)
+        if runs is None or caller is None:
+            return JSONResponse({"error": "runs_not_configured"}, status_code=404)
+        try:
+            status = runs.manager.cancel(request.path_params["run_id"], caller.owner)
+        except RunNotFound:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return JSONResponse(status_body(status))
+
+    async def run_events(request: Request) -> Response:
+        runs, caller = deps.runs, _run_caller(request)
+        if runs is None or caller is None:
+            return JSONResponse({"error": "runs_not_configured"}, status_code=404)
+        run_id = request.path_params["run_id"]
+        last = request.headers.get("last-event-id") or request.query_params.get("after") or "0"
+        if not last.isdigit():
+            return JSONResponse(
+                {"error": "invalid_request", "fields": [["after"]]}, status_code=422
+            )
+        try:
+            runs.manager.status(run_id, caller.owner)
+        except RunNotFound:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return StreamingResponse(
+            sse(runs.manager, run_id, caller.owner, int(last)),
+            media_type="text/event-stream",
+            # The stream carries content: nothing between the service and the caller may
+            # keep a copy.
+            headers={"cache-control": "no-store", "x-accel-buffering": "no"},
+        )
+
     async def _compact_shipped() -> None:
         """Drop local records every destination has shipped, keeping the newest few."""
         if not deps.shippers or deps.retain_local_records is None:
@@ -708,9 +747,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 principals.identities = state.identities
             if state.approvers is not None:
                 principals.approvers = dict(state.approvers)
+            if state.callers is not None:
+                principals.callers = dict(state.callers)
+            if state.intent_rules is not None:
+                intent_rules.clear()
+                intent_rules.update(state.intent_rules)
             deps.enforcer.pdp = state.pdp
             deps.enforcer.revocations = state.revocations
-            served["skills"] = state.skills
+            calls.skills = state.skills
             last_reload["ok"] = True
             _log.info(
                 "Policy reloaded: bundle %s, %d revoked agents, %d revoked tools, skills %s",
@@ -775,6 +819,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                if deps.runs is not None:
+                    # Runs end before the last flush, so the decisions they made are shipped.
+                    await deps.runs.manager.aclose()
                 for shipper in deps.shippers:
                     try:
                         await shipper.flush()
@@ -789,6 +836,10 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/decisions", decisions, methods=["POST"]),
             Route("/v1/approvals", list_approvals, methods=["GET"]),
             Route("/v1/approvals/{decision_id}", decide_approval, methods=["POST"]),
+            Route("/v1/runs", start_run, methods=["POST"]),
+            Route("/v1/runs/{run_id}", run_status, methods=["GET"]),
+            Route("/v1/runs/{run_id}/events", run_events, methods=["GET"]),
+            Route("/v1/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
             Mount("/", app=mcp_app),
         ],
         middleware=[

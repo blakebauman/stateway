@@ -12,6 +12,10 @@ or as the container image built from the repository's `Dockerfile`.
 | `/mcp` | agent | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
 | `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
 | `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
+| `POST /v1/runs` | caller | Start a hosted run. Body: `agent`, `intent`, `input` and optional `history`. Returns `202` with the `run_id`. |
+| `GET /v1/runs/{run_id}` | caller | The run's state and how many events it has |
+| `GET /v1/runs/{run_id}/events` | caller | The run's events as server-sent events. Resume with `Last-Event-ID` or `?after=`. |
+| `POST /v1/runs/{run_id}/cancel` | caller | Stop the run |
 
 ## Identity
 
@@ -213,6 +217,112 @@ every load is recorded with the skill name. The bundle must be trusted by its pi
 To publish a new bundle, point `[skills]` at it and send `SIGHUP`.
 Each skill body is checked against the bundle again when it's served; a changed file is
 refused, and its path goes only to the log. Changing the bundle needs a restart.
+
+## Apps and releases
+
+An app is a `stateway.toml` manifest next to its policy registry and skills. The manifest
+names the registry, each skill's promotion, the upstream servers and the tools to enable from
+each, and the intent rules. See [docs/formats.md](docs/formats.md) and the
+[example](../../examples/governed_docs/stateway.toml).
+
+```sh
+stateway init my-app                             # a starting manifest, registry and skill
+stateway check                                   # validate the app; no network
+stateway build --out release --update-lock       # first build: write stateway.lock for review
+stateway build --out release                     # later builds must match the lock
+```
+
+- **`stateway check`** validates the manifest, the registry, the skills and their promotions,
+  and that `stateway.lock` covers exactly the enabled tools. It exits 1 and lists every
+  problem it finds.
+- **`stateway build`** connects to each upstream server, at the address in `--server NAME=URL`
+  or the manifest's `[dev.servers]`, and compares each enabled tool's description with
+  `stateway.lock`. A missing tool or a changed description fails the build. Review the change,
+  run the build with `--update-lock`, and commit the new lock: that review is the approval.
+- **The release directory** holds the policy bundle, the tool catalog with only the listed
+  tools enabled, the skills bundle and `release.json`. The command prints the
+  `release_digest`. The build doesn't sign the skills bundle; sign it afterwards if the
+  deployment requires a signature.
+
+A deployment then needs only the release and its digest:
+
+```toml
+release = "/etc/stateway/release"
+release_digest = "sha256:..."
+```
+
+`release` supplies `policy_bundle`, `catalog`, the skills bundle and `[allowlists]`, so those
+can't also be set; a `[skills]` table may still add `trusted_keys`. The service refuses a
+release whose `release.json` doesn't hash to `release_digest`, and each artifact is checked
+against the digest the index gives it. To publish a new release, point `release` and
+`release_digest` at it and send `SIGHUP`.
+
+### Running an app locally
+
+`stateway dev` builds the app and serves it on `http://127.0.0.1:8080` with hosted runs on.
+It is for development only. It needs a committed `stateway.lock`, an address in
+`[dev.servers]` for every server, and a `[dev.models.<model-id>]` entry for every agent's
+model. Its state lives in `.stateway/dev`, which shouldn't be committed: the release, the
+generated `service.toml`, the decision log, and two static tokens with mode 0600.
+
+- The token in `.stateway/dev/token` is the caller `dev`. It may run every agent and receives
+  tool arguments and results in run events.
+- The token in `.stateway/dev/approver-token` is the approver `dev-approver`, for
+  `stateway approvals`.
+
+## Hosted runs
+
+With a `[runs]` section, the service can run an agent for a caller, so a client doesn't need
+the Python harness. Without the section the run routes answer `404` and no model credential
+is read.
+
+```toml
+[runs]
+max_runs = 20              # runs in flight
+max_runs_per_caller = 5    # for one caller acting for one user
+run_timeout_seconds = 600  # approvals included
+
+[callers."user:dana@example.com"]
+agents = ["docs-assistant"]
+tool_content = false       # true also sends tool arguments and results in events
+
+[models."stateway-example-model"]   # the model ID pinned in the agent record
+base_url = "https://models.example/v1"
+api_key_env = "MODEL_API_KEY"       # the name of the variable, never the key
+```
+
+- **Callers.** A caller is a verified subject listed in `[callers]`, with the agents it may
+  run. A subject can't be both an agent and a caller. Callers use only the run routes.
+  `[callers]` reloads on `SIGHUP`.
+- **The user.** A run acts for the caller's verified subject. If the caller's token carries
+  an RFC 8693 `act` claim, the run acts for the token's subject and `act.sub` is the caller.
+  The body can't name a user. The user is recorded in each decision as `on_behalf_of`, and
+  the intent's delegation rules apply.
+- **Intent.** The body names one of the agent's intents, and the service holds it for the
+  whole run. With `[auth] intent_claim`, a caller's token may bind the intent; a body naming
+  another gets `403 intent_mismatch`. When the body names none and the agent has intent
+  rules (from the release, or `[intent_rules]`), the rules choose from the request text. A
+  confident choice starts the run. An uncertain one returns `409 intent_unconfirmed` with the
+  candidates, so the caller can confirm with the user and start again naming the intent. No
+  fitting intent returns `403 intent_refused`. The request text is not recorded.
+- **Tool calls.** They take the same path as `/mcp`: decided once and recorded before the
+  tool runs, counted against `max_calls_per_agent`, and escalated to the approval queue when
+  policy says so. A run waits on its approval like any other call.
+- **Conversation.** The caller holds it. `history` takes earlier `user` and `assistant` text
+  turns, oldest first; tool and system messages are refused. The service keeps nothing
+  between runs.
+- **Events.** `GET /v1/runs/{run_id}/events` streams `stateway.run.v1` events (see
+  [stateway-runtime](../runtime/docs/formats.md)). Only the caller that started a run, acting
+  for the same user, can read or cancel it; anyone else gets `404`.
+- **Content.** Prompts, model output and tool results are held in memory for the run and for
+  `event_retention_seconds` after it ends. They are never written to disk, the trace or the
+  decision log. A restart ends the runs in flight; their decisions are already recorded.
+- **Models.** Each agent a caller may run needs a `[models]` entry for its pinned model ID,
+  or the service doesn't start. The endpoint must speak the OpenAI-compatible chat
+  completions API and use `https://`, unless `allow_plain_http = true` is set for a model
+  server on the same host or private network.
+- **Limits.** A start over `max_runs` or `max_runs_per_caller` gets `429`. Each open event
+  stream holds a connection, so keep `max_concurrent_requests` above `max_runs`.
 
 ## Revoking agents and tools
 

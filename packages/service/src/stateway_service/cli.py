@@ -3,10 +3,17 @@
 - ``stateway serve --config PATH`` runs the service.
 - ``stateway verify-log --config PATH`` checks the local log and every shipped copy.
 - ``stateway verify-segments DESTINATION`` checks a shipped copy from storage alone.
+- ``stateway check [--manifest PATH]`` validates an app's manifest, registry, skills and tool
+  lock without the network.
+- ``stateway build --out DIR [--server NAME=URL] [--update-lock]`` builds the app into a
+  pinned release directory and prints its ``release_digest``.
+- ``stateway init [DIR]`` writes a starting manifest, registry and skill.
+- ``stateway dev`` builds the app and runs it on this machine with hosted runs on, for
+  development only.
 - ``stateway approvals list|approve|deny`` lists and decides pending approvals on a running
   service, as an approver. The token comes from ``STATEWAY_TOKEN``, never the command line.
 
-The verify commands exit 0 when everything verifies, 1 when a check fails and 2 when the
+The verify, check and build commands exit 0 on success, 1 when a check fails and 2 when the
 arguments or configuration are unusable. They print a JSON report, take no locks and only
 read, so they can run while the service is writing.
 """
@@ -21,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
@@ -35,6 +43,9 @@ from .config import (
     load_config,
     shipping_destinations,
 )
+from .dev import init_app, prepare_dev
+from .manifest import MANIFEST_NAME
+from .release import BuildError, build_release, check_app
 from .storage import store_from_url
 
 __all__ = ["main"]
@@ -61,6 +72,29 @@ def main(argv: list[str] | None = None) -> int:
     shipped.add_argument("--log-id", default="default", help="the [shipping] log_id")
     shipped.add_argument("--endpoint-url", help="for S3-compatible storage other than AWS")
     shipped.add_argument("--region")
+    check = commands.add_parser("check", help="Validate an app without the network")
+    check.add_argument("--manifest", type=Path, default=Path(MANIFEST_NAME))
+    build = commands.add_parser("build", help="Build an app into a pinned release directory")
+    build.add_argument("--manifest", type=Path, default=Path(MANIFEST_NAME))
+    build.add_argument("--out", type=Path, required=True, help="an empty or new directory")
+    build.add_argument(
+        "--server",
+        action="append",
+        default=[],
+        metavar="NAME=URL",
+        help="where to reach an upstream server; overrides [dev] in the manifest",
+    )
+    build.add_argument(
+        "--update-lock",
+        action="store_true",
+        help="rewrite stateway.lock from what the servers offer now, for review",
+    )
+    init = commands.add_parser("init", help="Write a starting manifest, registry and skill")
+    init.add_argument("directory", type=Path, nargs="?", default=Path("."))
+    dev = commands.add_parser("dev", help="Build the app and run it locally, for development")
+    dev.add_argument("--manifest", type=Path, default=Path(MANIFEST_NAME))
+    dev.add_argument("--dir", type=Path, default=Path(".stateway/dev"), help="local state")
+    dev.add_argument("--port", type=int)
     approvals = commands.add_parser("approvals", help="List or decide pending approvals")
     approvals.add_argument("--url", default=os.environ.get("STATEWAY_URL", "http://127.0.0.1:8080"))
     actions = approvals.add_subparsers(dest="action", required=True)
@@ -72,6 +106,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "approvals":
         return _approvals(args)
+    if args.command == "init":
+        return _init(args)
+    if args.command == "dev":
+        return _dev(args)
+    if args.command == "check":
+        return _check_app(args)
+    if args.command == "build":
+        return _build(args)
     if args.command == "verify-log":
         return _run(lambda: _verify_log(args.config))
     if args.command == "verify-segments":
@@ -125,6 +167,99 @@ def _loopback(url: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _check_app(args: argparse.Namespace) -> int:
+    if not args.manifest.is_file():
+        print(f"stateway: no manifest at {args.manifest}", file=sys.stderr)
+        return 2
+    problems = check_app(args.manifest)
+    for problem in problems:
+        print(f"stateway: {problem}", file=sys.stderr)
+    if not problems:
+        print(f"{args.manifest}: ok")
+    return 1 if problems else 0
+
+
+def _build(args: argparse.Namespace) -> int:
+    if not args.manifest.is_file():
+        print(f"stateway: no manifest at {args.manifest}", file=sys.stderr)
+        return 2
+    servers: dict[str, str] = {}
+    for item in args.server:
+        name, separator, url = item.partition("=")
+        if not separator or not name or not url:
+            print("stateway: --server takes NAME=URL", file=sys.stderr)
+            return 2
+        servers[name] = url
+    try:
+        built = asyncio.run(
+            build_release(args.manifest, args.out, servers=servers, update_lock=args.update_lock)
+        )
+    except BuildError as error:
+        for problem in error.problems:
+            print(f"stateway: {problem}", file=sys.stderr)
+        return 1
+    print(
+        json.dumps(
+            {
+                "release": str(built.directory),
+                "release_digest": built.digest,
+                "app": built.release.app,
+                "version": built.release.version,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _init(args: argparse.Namespace) -> int:
+    try:
+        written = init_app(args.directory, today=datetime.now(UTC).date().isoformat())
+    except OSError as error:
+        print(f"stateway: {error}", file=sys.stderr)
+        return 2
+    for path in written:
+        print(f"wrote {path}")
+    print("Edit the placeholders, then run `stateway build --out release --update-lock`.")
+    return 0
+
+
+def _dev(args: argparse.Namespace) -> int:
+    if not args.manifest.is_file():
+        print(f"stateway: no manifest at {args.manifest}", file=sys.stderr)
+        return 2
+    try:
+        local = asyncio.run(prepare_dev(args.manifest, args.dir, port=args.port))
+        config = load_config(local.config)
+        app = build_app(dependencies(config, local.environ, config_path=local.config))
+    except BuildError as error:
+        for problem in error.problems:
+            print(f"stateway: {problem}", file=sys.stderr)
+        return 1
+    except (ConfigurationError, OSError, ValueError) as error:
+        print(f"stateway: {error}", file=sys.stderr)
+        return 2
+    url = f"http://127.0.0.1:{local.port}"
+    print(f"stateway dev: {url} serving agents {', '.join(local.agents)}")
+    print(f"  caller token:   {local.caller_token}")
+    print(f"  approver token: {local.approver_token}")
+    print(
+        f'  start a run:    curl -s {url}/v1/runs -H "authorization: Bearer '
+        f'$(cat {local.caller_token})" -d \'{{"agent": "{local.agents[0]}", '
+        '"intent": "...", "input": "..."}\''
+    )
+    uvicorn.run(
+        app,
+        host="127.0.0.1",
+        port=local.port,
+        proxy_headers=False,
+        server_header=False,
+        limit_concurrency=config.max_concurrent_requests,
+        log_level="info",
+    )
+    return 0
 
 
 def _serve(args: argparse.Namespace) -> int:

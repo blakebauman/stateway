@@ -11,8 +11,10 @@ from stateway_policy import (
     read_decisions,
     replay,
 )
+from stateway_service import build_release, check_app
 from stateway_telemetry import RunStarted, ToolCallTraced, read_jsonl
 
+from examples.governed_docs.docs_server import build_docs_server
 from examples.governed_docs.run import DOCUMENTS, HERE, PROMPT, choose_intent, run_example
 
 
@@ -101,3 +103,14 @@ async def test_update_intent_needs_a_delegated_user(tmp_path: Path) -> None:
     assert write.request.tool == "write_doc" and write.final_outcome == "deny"
     assert write.decision.policy_ids == ("agent:docs-assistant/intent:update_docs/delegation",)
     assert run.documents == DOCUMENTS
+
+
+@pytest.mark.asyncio
+async def test_the_example_app_builds_against_its_committed_tool_lock(tmp_path: Path) -> None:
+    manifest = HERE / "stateway.toml"
+    assert check_app(manifest) == []
+    built = await build_release(
+        manifest, tmp_path / "release", servers={"docs": build_docs_server(dict(DOCUMENTS))}
+    )
+    assert built.release.allowlists == {"docs-assistant": ("list_docs", "read_doc", "write_doc")}
+    assert built.release.skills is not None

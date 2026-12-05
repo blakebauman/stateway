@@ -11,6 +11,7 @@ dependencies = [
     "stateway-skills==0.0.0",
     "stateway-gateway==0.0.0",
     "stateway-harness==0.0.0",
+    "stateway-runtime==0.0.0",
     "stateway-evals==0.0.0",
     "stateway-service==0.0.0",
 ]
@@ -44,6 +45,7 @@ stateway-policy = { workspace = true }
 stateway-skills = { workspace = true }
 stateway-gateway = { workspace = true }
 stateway-harness = { workspace = true }
+stateway-runtime = { workspace = true }
 stateway-evals = { workspace = true }
 stateway-service = { workspace = true }
 
@@ -63,12 +65,12 @@ plugins = ["pydantic.mypy"]
 python_version = "3.14"
 strict = true
 files = ["packages", "tests", "tools", "examples"]
-mypy_path = ["packages/telemetry/src", "packages/policy/src", "packages/skills/src", "packages/gateway/src", "packages/harness/src", "packages/evals/src", "packages/service/src"]
+mypy_path = ["packages/telemetry/src", "packages/policy/src", "packages/skills/src", "packages/gateway/src", "packages/harness/src", "packages/runtime/src", "packages/evals/src", "packages/service/src"]
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
-testpaths = ["packages/telemetry/tests", "packages/policy/tests", "packages/skills/tests", "packages/gateway/tests", "packages/harness/tests", "packages/evals/tests", "packages/service/tests", "tests"]
+testpaths = ["packages/telemetry/tests", "packages/policy/tests", "packages/skills/tests", "packages/gateway/tests", "packages/harness/tests", "packages/runtime/tests", "packages/evals/tests", "packages/service/tests", "tests"]
 addopts = "--import-mode=importlib -ra"
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"

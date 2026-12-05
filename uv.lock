@@ -13,6 +13,7 @@ members = [
     "stateway-gateway",
     "stateway-harness",
     "stateway-policy",
+    "stateway-runtime",
     "stateway-service",
     "stateway-skills",
     "stateway-telemetry",
@@ -1491,6 +1492,7 @@ dependencies = [
     { name = "stateway-gateway" },
     { name = "stateway-harness" },
     { name = "stateway-policy" },
+    { name = "stateway-runtime" },
     { name = "stateway-service" },
     { name = "stateway-skills" },
     { name = "stateway-telemetry" },
@@ -1518,6 +1520,7 @@ requires-dist = [
     { name = "stateway-gateway", editable = "packages/gateway" },
     { name = "stateway-harness", editable = "packages/harness" },
     { name = "stateway-policy", editable = "packages/policy" },
+    { name = "stateway-runtime", editable = "packages/runtime" },
     { name = "stateway-service", editable = "packages/service" },
     { name = "stateway-skills", editable = "packages/skills" },
     { name = "stateway-telemetry", editable = "packages/telemetry" },
@@ -1616,6 +1619,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "stateway-runtime"
+version = "0.0.0"
+source = { editable = "packages/runtime" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "stateway-harness" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "stateway-harness", editable = "packages/harness" },
+]
+
+[[package]]
 name = "stateway-service"
 version = "0.0.0"
 source = { editable = "packages/service" }
@@ -1627,7 +1645,9 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "starlette" },
     { name = "stateway-gateway" },
+    { name = "stateway-harness" },
     { name = "stateway-policy" },
+    { name = "stateway-runtime" },
     { name = "stateway-skills" },
     { name = "stateway-telemetry" },
     { name = "uvicorn" },
@@ -1642,7 +1662,9 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], specifier = "==2.15.1" },
     { name = "starlette", specifier = "==1.10.0" },
     { name = "stateway-gateway", editable = "packages/gateway" },
+    { name = "stateway-harness", editable = "packages/harness" },
     { name = "stateway-policy", editable = "packages/policy" },
+    { name = "stateway-runtime", editable = "packages/runtime" },
     { name = "stateway-skills", editable = "packages/skills" },
     { name = "stateway-telemetry", editable = "packages/telemetry" },
     { name = "uvicorn", specifier = "==0.55.0" },

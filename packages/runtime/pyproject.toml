@@ -1,0 +1,23 @@
+[project]
+name = "stateway-runtime"
+version = "0.0.0"
+description = "Hosted agent runs for stateway: run lifecycle, limits and the run event stream"
+authors = [{ name = "Blake Bauman" }]
+readme = "README.md"
+requires-python = ">=3.14"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "stateway-harness==0.0.0",
+    "pydantic==2.14.4",
+]
+
+[tool.uv.sources]
+stateway-harness = { workspace = true }
+
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stateway_runtime"]

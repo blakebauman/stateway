@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Literal
 
 from jwt import PyJWKClient, PyJWKSet
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from stateway_gateway import ToolCatalog
+from stateway_harness import ModelProvider, OpenAICompatibleConfig, OpenAICompatibleProvider
 from stateway_policy import (
     ApprovalQueue,
     DecisionLog,
     Enforcer,
+    IntentRule,
     ObjectStore,
     PolicyDecisionPoint,
     QueueApprover,
@@ -24,18 +26,24 @@ from stateway_policy import (
     SegmentShipper,
     load_bundle,
 )
+from stateway_runtime import RunLimits, RunManager
 from stateway_skills import SkillBundle, SkillError, load_public_key
 from stateway_telemetry import JsonlTraceSink, TraceRecorder, TraceSink
 
 from .app import PolicyState, ServiceDependencies
 from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVerifier
+from .manifest import Release
+from .runs import CallerGrant, HostedRuns
 from .storage import store_from_url
 
 __all__ = [
     "AuthConfig",
+    "CallerConfig",
     "ConfigurationError",
     "Destination",
+    "ModelConfig",
     "RevokedConfig",
+    "RunsConfig",
     "ServiceConfig",
     "ShippingConfig",
     "SkillsConfig",
@@ -134,11 +142,75 @@ class ShippingConfig(BaseModel):
     """Shipped records to keep in the local log; ``None`` keeps everything."""
 
 
+class RunsConfig(BaseModel):
+    """Hosted runs (ADR-0009). Without this section the run routes answer 404 and no model
+    credential is read."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_runs: int = Field(default=20, ge=1, le=10_000)
+    """Runs in flight across all callers. Each open event stream also holds a connection, so
+    keep ``max_concurrent_requests`` above this."""
+    max_runs_per_caller: int = Field(default=5, ge=1, le=10_000)
+    """Runs in flight for one caller acting for one user."""
+    run_timeout_seconds: float = Field(default=600, gt=0)
+    """Longest one run may take, approvals included."""
+    event_retention_seconds: float = Field(default=300, ge=0)
+    """How long a finished run's events stay readable, in memory."""
+    max_buffered_chars: int = Field(default=4_000_000, ge=1024)
+    """Content one run may hold in memory for its event stream."""
+    max_turns: int = Field(default=8, ge=1, le=64)
+
+
+class CallerConfig(BaseModel):
+    """A verified subject that may start hosted runs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    agents: tuple[str, ...] = Field(min_length=1)
+    """The agents this caller may run."""
+    tool_content: bool = False
+    """Send tool arguments and results in this caller's run events."""
+
+
+class ModelConfig(BaseModel):
+    """Where to reach one model, keyed by the model ID pinned in agent records. The endpoint
+    must speak the OpenAI-compatible chat completions API."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: str
+    api_key_env: str | None = None
+    """The name of the environment variable that holds the API key. The key itself never
+    appears in configuration."""
+    timeout_seconds: float = Field(default=120, gt=0)
+    allow_plain_http: bool = False
+    """Accept an ``http://`` endpoint, for a model server on the same host or private
+    network. Prompts and the API key then travel unencrypted."""
+
+    @model_validator(mode="after")
+    def _https_unless_allowed(self) -> ModelConfig:
+        if not self.base_url.startswith("https://") and not (
+            self.allow_plain_http and self.base_url.startswith("http://")
+        ):
+            raise ValueError("base_url must use https://, or set allow_plain_http")
+        return self
+
+
 class ServiceConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     tenant_id: str = Field(default="default", pattern=r"^[A-Za-z0-9._-]{1,128}$")
     """The one tenant this deployment serves."""
+    release: Path | None = None
+    """A release directory built by ``stateway build``. It supplies ``policy_bundle``,
+    ``catalog``, the skills bundle and ``[allowlists]``, each pinned by the release index, so
+    those settings can't be given as well."""
+    release_digest: str | None = None
+    """Required with ``release``: the SHA-256 of its ``release.json``."""
+    intent_rules: dict[str, tuple[IntentRule, ...]] = Field(default_factory=dict)
+    """Per agent, the rules that choose a hosted run's intent when the caller names none.
+    A release supplies them from the app manifest."""
     policy_bundle: Path
     policy_bundle_digest: str
     catalog: Path
@@ -177,7 +249,18 @@ class ServiceConfig(BaseModel):
     shipping: ShippingConfig | None = None
     revoked: RevokedConfig = RevokedConfig()
     skills: SkillsConfig | None = None
+    runs: RunsConfig | None = None
+    callers: dict[str, CallerConfig] = Field(default_factory=dict)
+    """Verified subjects that may start hosted runs. Needs ``[runs]``."""
+    models: dict[str, ModelConfig] = Field(default_factory=dict)
+    """Model endpoints for hosted runs, by model ID. Needs ``[runs]``."""
     auth: AuthConfig
+
+    @model_validator(mode="after")
+    def _runs_settings_need_runs(self) -> ServiceConfig:
+        if self.runs is None and (self.callers or self.models):
+            raise ValueError("callers and models need a [runs] section")
+        return self
 
     @model_validator(mode="after")
     def _per_agent_limit_fits(self) -> ServiceConfig:
@@ -200,6 +283,10 @@ _RELOADED = frozenset(
         "allowlists",
         "identities",
         "approvers",
+        "callers",
+        "release",
+        "release_digest",
+        "intent_rules",
     }
 )
 """Settings a ``SIGHUP`` applies. Any other change needs a restart."""
@@ -210,6 +297,8 @@ def load_config(path: Path) -> ServiceConfig:
     with path.open("rb") as stream:
         data = tomllib.load(stream)
     base = path.parent
+    if "release" in data:
+        _expand_release(data, base)
     for key in ("policy_bundle", "catalog", "decision_log", "trace_log", "approvals_db"):
         if key in data and not Path(data[key]).is_absolute():
             data[key] = str(base / data[key])
@@ -226,6 +315,48 @@ def load_config(path: Path) -> ServiceConfig:
     if isinstance(auth, dict) and "jwks_file" in auth and not Path(auth["jwks_file"]).is_absolute():
         auth["jwks_file"] = str(base / auth["jwks_file"])
     return ServiceConfig.model_validate(data)
+
+
+def _expand_release(data: dict[str, object], base: Path) -> None:
+    """Replace ``release`` with the settings it stands for, each pinned by the release index,
+    which is itself pinned by ``release_digest``."""
+    skills = data.get("skills")
+    given = {
+        "policy_bundle",
+        "policy_bundle_digest",
+        "catalog",
+        "catalog_digest",
+        "allowlists",
+        "intent_rules",
+    }
+    conflicts = sorted(given & data.keys())
+    if isinstance(skills, dict):
+        conflicts += sorted(f"skills.{key}" for key in {"bundle", "bundle_digest"} & skills.keys())
+    if conflicts:
+        raise ConfigurationError(f"release already supplies: {', '.join(conflicts)}")
+    digest = data.get("release_digest")
+    if not isinstance(digest, str) or not isinstance(data["release"], str):
+        raise ConfigurationError("release needs release_digest")
+    directory = Path(data["release"])
+    directory = directory if directory.is_absolute() else base / directory
+    try:
+        release = Release.load(directory, expected_digest=digest)
+    except (OSError, ValueError) as error:
+        raise ConfigurationError(f"release: {error}") from None
+    data["release"] = str(directory)
+    data["policy_bundle"] = str(directory / release.policy_bundle.path)
+    data["policy_bundle_digest"] = release.policy_bundle.digest
+    data["catalog"] = str(directory / release.catalog.path)
+    data["catalog_digest"] = release.catalog.digest
+    data["allowlists"] = {agent: list(tools) for agent, tools in release.allowlists.items()}
+    data["intent_rules"] = {
+        entry.agent: [rule.model_dump() for rule in entry.rules] for entry in release.intent_rules
+    }
+    if release.skills is not None:
+        merged = dict(skills) if isinstance(skills, dict) else {}
+        merged["bundle"] = str(directory / release.skills.path)
+        merged["bundle_digest"] = release.skills.digest
+        data["skills"] = merged
 
 
 def _static_hashes(variable: str, environ: Mapping[str, str]) -> dict[str, str]:
@@ -291,6 +422,7 @@ def dependencies(
     shippers = _shippers(config, env)
     verifier = _verifier(config.auth, env, config.tenant_id)
     skills = _skill_bundle(config.skills) if config.skills is not None else None
+    runs = _hosted_runs(config, env)
     # Open the log last: it takes the single-writer lock, which a failed start must not hold.
     log = DecisionLog(config.decision_log)
     return ServiceDependencies(
@@ -326,10 +458,41 @@ def dependencies(
         allowed_origins=config.allowed_origins,
         approvals=queue,
         approvers=dict(config.approvers),
+        runs=runs,
+        callers=state.callers,
+        intent_rules=state.intent_rules,
         shippers=shippers,
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _hosted_runs(config: ServiceConfig, env: Mapping[str, str]) -> HostedRuns | None:
+    if config.runs is None:
+        return None
+    providers: dict[str, ModelProvider] = {}
+    for model, endpoint in config.models.items():
+        key: SecretStr | None = None
+        if endpoint.api_key_env is not None:
+            value = env.get(endpoint.api_key_env)
+            if not value:
+                raise ConfigurationError(
+                    f"Model {model!r} needs its API key in {endpoint.api_key_env}"
+                )
+            key = SecretStr(value)
+        providers[model] = OpenAICompatibleProvider(
+            OpenAICompatibleConfig(
+                base_url=endpoint.base_url, api_key=key, timeout_seconds=endpoint.timeout_seconds
+            )
+        )
+    limits = RunLimits(
+        max_runs=config.runs.max_runs,
+        max_runs_per_owner=config.runs.max_runs_per_caller,
+        run_timeout_seconds=config.runs.run_timeout_seconds,
+        event_retention_seconds=config.runs.event_retention_seconds,
+        max_buffered_chars=config.runs.max_buffered_chars,
+    )
+    return HostedRuns(RunManager(limits), providers, max_turns=config.runs.max_turns)
 
 
 def _skill_bundle(config: SkillsConfig) -> SkillBundle:
@@ -352,6 +515,27 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
         raise ConfigurationError(f"Subjects cannot be both agents and approvers: {sorted(overlap)}")
     if config.approvers and config.approvals_db is None:
         raise ConfigurationError("approvers need approvals_db")
+    if overlap := set(config.identities) & set(config.callers):
+        raise ConfigurationError(f"Subjects cannot be both agents and callers: {sorted(overlap)}")
+    for agent_id, rules in config.intent_rules.items():
+        record = bundle.registry.agent(agent_id)
+        declared = {intent.name for intent in record.intents} if record is not None else set()
+        if unknown_intents := sorted({rule.intent for rule in rules} - declared):
+            raise ConfigurationError(
+                f"intent_rules for {agent_id!r} name undeclared intents: {unknown_intents}"
+            )
+    for subject, caller in config.callers.items():
+        for agent_id in caller.agents:
+            record = bundle.registry.agent(agent_id)
+            if record is None:
+                raise ConfigurationError(
+                    f"Caller {subject!r} names unregistered agent {agent_id!r}"
+                )
+            if record.model not in config.models:
+                # Checked here so a start or a reload fails, instead of a run failing later.
+                raise ConfigurationError(
+                    f"Agent {agent_id!r} uses model {record.model!r}, which has no [models] entry"
+                )
     return PolicyState(
         pdp=PolicyDecisionPoint(bundle),
         catalog=_load_catalog(config),
@@ -362,6 +546,11 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
         allowlists={agent: frozenset(tools) for agent, tools in config.allowlists.items()},
         identities=IdentityMap(config.identities),
         approvers=dict(config.approvers),
+        callers={
+            subject: CallerGrant(frozenset(caller.agents), caller.tool_content)
+            for subject, caller in config.callers.items()
+        },
+        intent_rules=dict(config.intent_rules),
     )
 
 

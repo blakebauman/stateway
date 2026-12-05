@@ -8,3 +8,6 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Local state of `stateway dev`: tokens, a generated service.toml and a decision log.
+.stateway/dev/

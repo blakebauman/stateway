@@ -44,8 +44,25 @@
 - [x] Skills served by the central service through `load_skill`, decided by policy.
 - [x] Live runs with a real model (`make agent`), and live skill evaluation (`make eval`).
 
+## Hosted runs and apps
+
+- [x] Decisions: the service can host agent runs (ADR-0009), and an app is a manifest built
+  into a pinned release (ADR-0010). Both proposed.
+- [x] `stateway-runtime`: run lifecycle, limits and the `stateway.run.v1` event stream. The
+  harness loop takes a message history and reports events as it runs.
+- [x] Run routes in the service (`/v1/runs`), with callers, models and limits in `service.toml`.
+- [x] Choosing a hosted run's intent with the app's intent rules when the caller names none.
+- [x] The app manifest (`stateway.toml`), the tool lock (`stateway.lock`), `stateway check`
+  and `stateway build`, and `release` in `service.toml`.
+- [x] `stateway init` and `stateway dev`.
+- [ ] Build the local Docker stack (`make serve`) from the example's manifest.
+
 ## Next
 
+- [ ] A workbench: try an agent under an intent and see each decision, edit the app, manage
+  the tool catalog, run evals and replay.
+- [ ] A first chat channel, with approvals in the channel.
+- [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP
   (ADR-0008).
