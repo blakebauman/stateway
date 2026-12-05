@@ -10,17 +10,19 @@ import os
 import secrets
 import shutil
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
+from .authoring import Rebuilt
+from .config import RELOADED, load_config
 from .identity import hash_token
 from .manifest import MANIFEST_NAME, AppManifest, load_manifest
 from .release import BuildError, BuiltRelease, build_release
 from .workbench import PACKAGED_ASSETS
 
-__all__ = ["DevEnvironment", "init_app", "prepare_dev"]
+__all__ = ["DevEnvironment", "init_app", "prepare_dev", "rebuild_dev"]
 
 CALLER = "dev"
 APPROVER = "dev-approver"
@@ -159,6 +161,45 @@ async def prepare_dev(
     release_dir = _fresh_release_dir(directory)
     built = await build_release(manifest_path, release_dir, servers=servers)
     return _configure(manifest, directory, built, environ, port, workbench)
+
+
+async def rebuild_dev(
+    manifest_path: Path,
+    directory: Path,
+    *,
+    servers: Mapping[str, str | MCPServer] | None = None,
+    environ: Mapping[str, str] | None = None,
+    port: int | None = None,
+    workbench: Path | None = None,
+    update_lock: bool = False,
+) -> Rebuilt:
+    """Build the app again while ``stateway dev`` runs, and point its ``service.toml`` at
+    the new release. The caller then reloads the service. A build that fails raises
+    :class:`BuildError` and leaves the release being served untouched."""
+    release_dir, staged = directory / "release", directory / "release.next"
+    shutil.rmtree(staged, ignore_errors=True)
+    try:
+        built = await build_release(manifest_path, staged, servers=servers, update_lock=update_lock)
+        manifest = load_manifest(manifest_path)
+        if missing := sorted(set(manifest.servers) - set(manifest.dev.servers)):
+            raise BuildError([f"[dev.servers] has no address for: {', '.join(missing)}"])
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise
+    before = load_config(directory / "service.toml")
+    # The service holds the loaded release in memory, so the directory can be swapped.
+    shutil.rmtree(release_dir, ignore_errors=True)
+    staged.rename(release_dir)
+    local = _configure(
+        manifest, directory, replace(built, directory=release_dir), environ, port, workbench
+    )
+    after = load_config(local.config)
+    changed = sorted(
+        name
+        for name in type(after).model_fields
+        if name not in RELOADED and getattr(before, name) != getattr(after, name)
+    )
+    return Rebuilt(built.digest, tuple(changed))
 
 
 def _fresh_release_dir(directory: Path) -> Path:

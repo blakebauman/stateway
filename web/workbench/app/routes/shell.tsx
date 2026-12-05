@@ -1,6 +1,9 @@
 import { cn } from '@stateway/ui/lib/utils';
-import { Boxes, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
+import { Boxes, FilePen, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router';
+import { Service } from '../lib/service.ts';
+import { sessionToken } from '../lib/session.ts';
 
 const NAV = [
   { to: '/', label: 'Playground', icon: MessagesSquare },
@@ -9,8 +12,20 @@ const NAV = [
   { to: '/release', label: 'Release', icon: Boxes },
 ] as const;
 
+const AUTHORING = { to: '/app', label: 'App', icon: FilePen } as const;
+
 /** The workbench's pages, with navigation beside them. */
 export default function Shell() {
+  // Editing the app exists only under `stateway dev`, so its link appears only there.
+  const [authoring, setAuthoring] = useState(false);
+  useEffect(() => {
+    new Service({ token: sessionToken() })
+      .get('/v1/dev/app')
+      .then((reply) => setAuthoring(reply.status === 200))
+      .catch(() => setAuthoring(false));
+  }, []);
+  const nav = authoring ? [...NAV, AUTHORING] : NAV;
+
   return (
     <div className="flex h-dvh">
       <nav
@@ -21,7 +36,7 @@ export default function Shell() {
           <p className="font-semibold text-sm">stateway</p>
           <p className="text-muted-foreground text-xs">Workbench</p>
         </div>
-        {NAV.map(({ to, label, icon: Icon }) => (
+        {nav.map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
             to={to}

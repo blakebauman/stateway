@@ -59,9 +59,9 @@ A workbench is a web interface for that. It runs into four existing rules:
    - **In a deployment:** playground for callers, approvals for approvers, and read-only
      views of decisions, releases and eval evidence. Nothing in a deployment edits an app.
 3. **Authoring edits files.** Under `stateway dev` only, loopback-only routes read and write
-   the manifest, the registry, the skills and the tool lock in the app directory, and run
-   `check` and `build`. The developer commits the result. These routes don't exist in
-   `stateway serve`.
+   the manifest, the registry and the skills in the app directory, and run `check` and
+   `build`. The tool lock is read-only there: only a build asked to update it rewrites it.
+   The developer commits the result. These routes don't exist in `stateway serve`.
 4. **A `viewer` role reads the audit trail.** `viewers` lists verified subjects that may
    call new read-only routes under `/v1/audit`: recent decisions from the local log, the
    loaded release, and the trace summary. Viewers can't start runs or decide approvals. Decision records name

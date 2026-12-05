@@ -61,8 +61,10 @@ from stateway_runtime import RunLimitExceeded, RunNotFound
 from stateway_skills import SkillBundle
 from stateway_telemetry import IntentSelected, TraceRecorder
 
+from .authoring import Authoring, AuthoringError
 from .calls import CallContext, ToolCalls
 from .identity import IdentityMap, IdentityVerifier
+from .release import BuildError
 from .runs import CallerGrant, HostedRuns, RunRequest, build_agent, sse, status_body
 from .workbench import WORKBENCH_PATH, Workbench
 
@@ -85,6 +87,9 @@ _CALLER_KEY = "stateway_caller"
 _APPROVER_PATHS = ("/v1/approvals",)
 _RUN_PATH = "/v1/runs"
 _AUDIT_PATH = "/v1/audit"
+_DEV_PATH = "/v1/dev"
+_AUTHOR_KEY = "stateway_author"
+_LOOPBACK = frozenset({"127.0.0.1", "::1"})
 _VIEWER_KEY = "stateway_viewer"
 _MAX_DECISIONS = 200
 DECISION_META = "stateway_decision"
@@ -195,6 +200,21 @@ class ServiceDependencies:
     """The workbench's static files. None leaves ``/workbench`` answering 404."""
     viewers: frozenset[str] = frozenset()
     """Verified subjects allowed to read the audit routes: decisions and what is loaded."""
+    authoring: Authoring | None = None
+    """Set only by ``stateway dev``: routes that edit the app's files and rebuild it."""
+
+
+class FileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    text: str
+
+
+class BuildBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    update_lock: bool = False
+    """Rewrite the tool lock from what the servers offer now, approving those descriptions."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -220,8 +240,10 @@ class _Identity:
         tenant_id: str,
         require_bound_intent: bool,
         public_prefix: str | None = None,
+        author: str | None = None,
     ) -> None:
         self._app = app
+        self._author = author
         self._public_prefix = public_prefix
         self._tenant = tenant_id
         self._require_bound_intent = require_bound_intent
@@ -254,13 +276,24 @@ class _Identity:
             and caller.on_behalf_of is None
             and caller.subject in principals.viewers
         )
-        if agent is None and approver is None and grant is None and not viewer:
+        client = scope.get("client")
+        # Authoring edits files on this machine, so it is one local subject over loopback.
+        author = (
+            self._author is not None
+            and caller is not None
+            and caller.on_behalf_of is None
+            and caller.subject == self._author
+            and client is not None
+            and client[0] in _LOOPBACK
+        )
+        if agent is None and approver is None and grant is None and not viewer and not author:
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
         path: str = scope["path"]
         wants_approvals = path.startswith(_APPROVER_PATHS)
         wants_runs = path == _RUN_PATH or path.startswith(_RUN_PATH + "/")
         wants_audit = path == _AUDIT_PATH or path.startswith(_AUDIT_PATH + "/")
+        wants_dev = path == _DEV_PATH or path.startswith(_DEV_PATH + "/")
         needed: object = (
             approver
             if wants_approvals
@@ -268,12 +301,14 @@ class _Identity:
             if wants_runs
             else (viewer or None)
             if wants_audit
+            else (author or None)
+            if wants_dev
             else agent
         )
         if needed is None:
             await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
             return
-        on_agent_route = not wants_approvals and not wants_runs and not wants_audit
+        on_agent_route = not (wants_approvals or wants_runs or wants_audit or wants_dev)
         if on_agent_route and self._require_bound_intent and caller and not caller.intent:
             # An agent token must bind the intent; otherwise it could choose one per call.
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
@@ -294,6 +329,7 @@ class _Identity:
         )
         state[_INTENT_KEY] = caller.intent if caller is not None else None
         state[_VIEWER_KEY] = viewer
+        state[_AUTHOR_KEY] = author
         await self._app(scope, receive, send)
 
 
@@ -659,6 +695,79 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             }
         )
 
+    def _authoring(request: Request) -> Authoring | None:
+        allowed = getattr(request.state, _AUTHOR_KEY, False) is True
+        return deps.authoring if allowed else None
+
+    def _files(authoring: Authoring) -> list[dict[str, object]]:
+        return [
+            {"path": file.path, "kind": file.kind, "editable": file.editable}
+            for file in authoring.files()
+        ]
+
+    async def dev_app(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        files, problems = await asyncio.to_thread(lambda: (_files(authoring), authoring.check()))
+        return JSONResponse({"files": files, "problems": problems})
+
+    async def dev_read_file(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        path = request.path_params["path"]
+        try:
+            text = await asyncio.to_thread(authoring.read, path)
+        except AuthoringError, OSError, UnicodeDecodeError:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return JSONResponse({"path": path, "text": text})
+
+    async def dev_write_file(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            body = FileBody.model_validate_json(await request.body())
+        except ValidationError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        try:
+            await asyncio.to_thread(authoring.write, request.path_params["path"], body.text)
+        except AuthoringError as error:
+            status = 404 if error.code == "not_found" else 403
+            return JSONResponse({"error": error.code}, status_code=status)
+        except OSError:
+            return JSONResponse({"error": "write_failed"}, status_code=500)
+        files, problems = await asyncio.to_thread(lambda: (_files(authoring), authoring.check()))
+        return JSONResponse({"files": files, "problems": problems})
+
+    async def dev_build(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            body = BuildBody.model_validate_json(await request.body() or b"{}")
+        except ValidationError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        try:
+            rebuilt = await authoring.rebuild(update_lock=body.update_lock)
+        except BuildError as error:
+            return JSONResponse(
+                {"error": "build_failed", "problems": list(error.problems)}, status_code=422
+            )
+        except (OSError, ValueError) as error:
+            return JSONResponse(
+                {"error": "build_failed", "problems": [str(error)]}, status_code=422
+            )
+        await _reload()
+        return JSONResponse(
+            {
+                "release_digest": rebuilt.release_digest,
+                "reloaded": last_reload["ok"] is True,
+                "restart_for": list(rebuilt.restart_for),
+            }
+        )
+
     def _run_caller(request: Request) -> _RunCaller | None:
         caller = getattr(request.state, _CALLER_KEY, None)
         return caller if isinstance(caller, _RunCaller) else None
@@ -955,6 +1064,10 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/approvals/{decision_id}", decide_approval, methods=["POST"]),
             Route("/v1/audit/decisions", audit_decisions, methods=["GET"]),
             Route("/v1/audit/release", audit_release, methods=["GET"]),
+            Route("/v1/dev/app", dev_app, methods=["GET"]),
+            Route("/v1/dev/app/build", dev_build, methods=["POST"]),
+            Route("/v1/dev/app/files/{path:path}", dev_read_file, methods=["GET"]),
+            Route("/v1/dev/app/files/{path:path}", dev_write_file, methods=["PUT"]),
             Route("/v1/runs", start_run, methods=["POST"]),
             Route("/v1/runs/{run_id}", run_status, methods=["GET"]),
             Route("/v1/runs/{run_id}/events", run_events, methods=["GET"]),
@@ -972,6 +1085,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 tenant_id=deps.tenant_id,
                 require_bound_intent=deps.require_bound_intent,
                 public_prefix=WORKBENCH_PATH if deps.workbench is not None else None,
+                author=deps.authoring.subject if deps.authoring is not None else None,
             ),
         ],
         lifespan=lifespan,

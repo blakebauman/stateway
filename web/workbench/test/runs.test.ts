@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
 import { pendingApprovals, verdict } from '../app/lib/approvals.ts';
 import { decisionsPage, decisionsPath, release } from '../app/lib/audit.ts';
+import { appState, buildResult, filePath, fileText } from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
 import { problem, Service } from '../app/lib/service.ts';
 import { tokenFromFragment } from '../app/lib/session.ts';
@@ -205,4 +206,30 @@ test('deciding an approval reads the reply by status and error code', () => {
   expect(verdict({ status: 200, body: {} })).toEqual({ kind: 'decided' });
   expect(verdict({ status: 409, body: { error: 'not_pending' } })).toEqual({ kind: 'gone' });
   expect(verdict({ status: 403, body: { error: 'self_approval' } }).kind).toBe('refused');
+});
+
+test('authoring replies are read into files, problems and build results', () => {
+  const file = { path: 'skills/answer/SKILL.md', kind: 'skill', editable: true };
+  expect(appState({ status: 200, body: { files: [file, 7], problems: ['bad', 3] } })).toEqual({
+    files: [file],
+    problems: ['bad'],
+  });
+  expect(appState({ status: 404, body: { error: 'not_found' } })).toBeUndefined();
+  expect(filePath('skills/my skill/SKILL.md')).toBe('/v1/dev/app/files/skills/my%20skill/SKILL.md');
+  expect(fileText({ status: 200, body: { path: 'a', text: '' } })).toBe('');
+  expect(fileText({ status: 404, body: {} })).toBeUndefined();
+  expect(
+    buildResult({
+      status: 200,
+      body: { release_digest: 'sha256:1', reloaded: true, restart_for: ['models'] },
+    }),
+  ).toEqual({ kind: 'built', digest: 'sha256:1', reloaded: true, restartFor: ['models'] });
+  expect(buildResult({ status: 422, body: { error: 'build_failed', problems: ['no'] } })).toEqual({
+    kind: 'failed',
+    problems: ['no'],
+  });
+  expect(buildResult({ status: 500, body: {} })).toEqual({
+    kind: 'failed',
+    problems: ['The service answered 500.'],
+  });
 });

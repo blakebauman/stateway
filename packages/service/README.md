@@ -14,6 +14,9 @@ or as the container image built from the repository's `Dockerfile`.
 | `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
 | `GET /v1/audit/decisions` | viewer | Recent decision records from the local log, newest first. Query: `limit` (1 to 200, default 50) and `before`, a sequence number. The reply's `before` is where to continue for older records, or `null` when the local log has no more. |
 | `GET /v1/audit/release` | viewer | What is loaded: the policy bundle's version and digest, the skills digest, the registered agents with their intents, and the catalog's tools with whether each is approved or revoked |
+| `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
+| `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
+| `POST /v1/dev/app/build` | local author | Under `stateway dev` only: build the files and reload the running service. Body `{"update_lock": false}`. A build that fails answers 422 with its problems and changes nothing. |
 | `POST /v1/runs` | caller | Start a hosted run. Body: `agent`, `intent`, `input` and optional `history`. Returns `202` with the `run_id`. |
 | `GET /v1/runs/{run_id}` | caller | The run's state and how many events it has |
 | `GET /v1/runs/{run_id}/events` | caller | The run's events as server-sent events. Resume with `Last-Event-ID` or `?after=`. |
@@ -287,6 +290,24 @@ generated `service.toml`, the decision log, and two static tokens with mode 0600
   carries the workbench; from a checkout, build it with `make web-check` and pass
   `--workbench web/workbench/build/client`.
 
+### Editing the app while it runs
+
+Under `stateway dev`, the caller `dev` may also edit the app through `/v1/dev/app`, which the
+workbench's App page uses. These routes are not part of `stateway serve`: a deployment has no
+route that edits an app.
+
+- **What can be edited.** The manifest, the registry, and each `SKILL.md` under the skills
+  directory, including a new skill folder. Nothing else, nothing outside the app directory,
+  and no symbolic links. Edits change the files on disk; review and commit them yourself.
+- **The tool lock.** It can be read but not typed. A build with `update_lock` rewrites it
+  from what the servers offer now, which approves those tool descriptions, so read the
+  diff before committing it.
+- **Build and reload.** A build writes a new release under `.stateway/dev` and reloads the
+  service the way `SIGHUP` does. If the build fails, the release being served stays. A
+  change to `[dev.servers]`, `[dev.models]` or the port needs `stateway dev` restarted, and
+  the reply lists those settings in `restart_for`.
+- **Who.** Only the local token `dev`, and only from this machine's loopback address.
+
 ## Workbench
 
 With a `[workbench]` section, the service serves the workbench at `/workbench/`. It needs
@@ -299,6 +320,7 @@ and says so when the person's access doesn't include it:
 | Approvals | approver | See the calls waiting for a person, and approve or deny each with a reason |
 | Decisions | viewer | Recent decision records, with the policies, inputs and approval behind each |
 | Release | viewer | The loaded policy bundle, agents, intents and tools |
+| App | under `stateway dev` only | Edit the manifest, the registry and the skills, see the check's problems, and build and reload |
 
 ```toml
 [workbench]

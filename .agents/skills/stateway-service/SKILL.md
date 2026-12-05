@@ -51,6 +51,14 @@ with `--update-lock`.
 folder under its state directory and keeps the tokens and data; the generated `service.toml`
 uses static tokens, so nothing in it may be reused for a deployment.
 
+`authoring.py` holds the `/v1/dev/app` routes' logic: reading and writing the app's files,
+the check, and a rebuild. Only `_dev` in `cli.py` constructs `Authoring`; never add it to
+`ServiceConfig` or `dependencies`, because a deployment must have no route that edits an app.
+It writes only the manifest, the registry and `SKILL.md` files inside the app directory,
+refuses links and paths that leave it, and never writes the tool lock directly.
+`rebuild_dev` in `dev.py` builds into a staging directory first, so a failed build leaves the
+served release alone.
+
 `workbench.py` serves the built workbench under `/workbench` (ADR-0011). Its files are the only
 routes besides `/health` and `/ready` that need no identity, and only for `GET`. Keep it to
 static files: anything that reads deployment state belongs behind `_Identity`. The content
