@@ -1,0 +1,6 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@stateway/ui/theme.css";
+@source "../../ui/src";
+/* The reply renderer's own classes (`components/markdown.tsx`). */
+@source "../node_modules/streamdown/dist";

@@ -64,6 +64,8 @@ they also deploy as a service.
 | **Telemetry** | OpenTelemetry spans and metrics using the GenAI semantic conventions. Every event carries the skill and its version. Content is off by default. | OTel tracer and meter; `stateway.trace.v1` JSONL exporter | None (exports only) | **Fail-open.** Records are dropped and counted rather than blocking agents; the decision log already covers audit. | `stateway-telemetry` |
 | **Replay and shadow** | Re-evaluates recorded decision requests against a candidate bundle and reports how the outcomes would change. | `replay(log, bundle) -> ReplayReport` | Replay reports | Offline: if it fails, the job fails. | `stateway-policy` |
 | **Eval runner** | Golden cases, trajectory grading, and ablation with and without a skill. Produces the reports the promotion gate consumes. | `run_suite(suite, provider) -> EvalReport` | Eval cases, reports | Offline. A missing report blocks promotion. | `stateway-evals` |
+| **Run manager** | Runs an agent for a verified caller inside the service: starts the run, buffers its events for that caller, enforces limits, cancels. Tool calls go through the same guard path as every other call. | `RunManager.start()`, `events()`, `cancel()`; `/v1/runs` in service mode ([ADR-0009](adr/0009-hosted-runs.md)) | Runs in flight and their events, in memory only | **Fail-closed per call**, as in the agent runtime. A run over a limit or its timeout ends in error; a restart ends the runs in flight, whose decisions are already recorded. | `stateway-runtime` |
+| **App build** | Validates an app's manifest, registry, skills and tool lock, then builds a release: policy bundle, tool catalog, skills bundle and an index that pins each by digest. | `stateway check`, `stateway build`; `release` and `release_digest` in service configuration ([ADR-0010](adr/0010-app-manifest.md)) | The manifest, the tool lock, release directories | **Fail-closed.** A missing tool or a changed tool description fails the build, and the service refuses a release that doesn't match its pinned digest. | `stateway-service` |
 
 **Uber name to stateway component:**
 
@@ -100,7 +102,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   accTitle: stateway containers
-  accDescr: The harness loop calls guard hooks, which consult the policy decision point, write the decision log, escalate to the approval broker and route allowed calls through the gateway. Evals feed the skill registry and replay reads the decision log.
+  accDescr: The harness loop calls guard hooks, which consult the policy decision point, write the decision log, escalate to the approval broker and route allowed calls through the gateway. Evals feed the skill registry and replay reads the decision log. In service mode, the run manager starts the same loop for a verified caller, and the app build produces the pinned bundles and catalog the other components load.
   subgraph harness[stateway-harness]
     loop[Agent loop]
     pep[Guard hooks PEP]
@@ -123,7 +125,13 @@ flowchart TB
   end
   evals[stateway-evals]
   tel[stateway-telemetry]
+  runs[Run manager in stateway-runtime]
+  build[App build in stateway-service]
 
+  runs -->|starts a run for a caller| loop
+  build -->|policy bundle| pap
+  build -->|skills bundle| sreg
+  build -->|tool catalog| cat
   loop --> pep
   pep -->|DecisionRequest| pdp
   pdp -->|bundle| pap

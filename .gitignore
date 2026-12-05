@@ -11,3 +11,6 @@ dist/
 
 # Local state of `stateway dev`: tokens, a generated service.toml and a decision log.
 .stateway/dev/
+
+# The built workbench, copied into the service package by the image build.
+packages/service/src/stateway_service/workbench_assets/

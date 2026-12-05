@@ -9,7 +9,7 @@ ARGS ?=
 
 .DEFAULT_GOAL := help
 .PHONY: help sync fix format lint format-check typecheck test schemas release check \
-	audit provenance example image image-check local serve serve-stop token agent \
+	web-check audit provenance example image image-check local serve serve-stop token agent \
 	approvals eval clean
 
 help: ## List targets
@@ -53,6 +53,9 @@ provenance: ## Verify locked cedarpy wheels were built by their source repo (nee
 	$(RUN) python tools/verify_provenance.py
 
 check: lint format-check typecheck test release ## Run every CI check in CI order
+
+web-check: ## Lint, type-check, test and build the workbench in web/ (needs Node 24 and pnpm)
+	cd web && pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
 
 example: ## Run the offline example into OUT (default build/example)
 	$(RUN) python -m examples.governed_docs $(OUT)

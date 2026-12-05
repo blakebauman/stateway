@@ -4,7 +4,17 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-_SKIPPED = {".git", ".venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "dist", "build"}
+# Installed dependencies and build output, none of it committed.
+_SKIPPED = {
+    ".git",
+    ".venv",
+    "node_modules",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+}
 
 
 def _files() -> list[Path]:

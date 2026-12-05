@@ -1,8 +1,10 @@
 """Provision a local central-mode deployment of the governed docs example.
 
-Writes ``build/local/``: the compiled policy bundle, the tool catalog, the signed skills bundle,
-``service.toml`` and the public keys under ``config/`` (mounted read-only at
-``/etc/stateway``). The private keys stay on the host with mode 0600: an ES256 token signing
+Builds the example app (``examples/governed_docs/stateway.toml``) with ``stateway build``'s
+own code into ``build/local/config/release``, signs its skills bundle, and writes
+``service.toml`` and the public keys beside it under ``config/`` (mounted read-only at
+``/etc/stateway``). The build checks the docs server's tools against the example's committed
+``stateway.lock``. The private keys stay on the host with mode 0600: an ES256 token signing
 key in ``signing-key.pem`` and an Ed25519 skills signing key in ``skills-signing-key.pem``.
 The service runs in ``jwt`` mode with the intent bound to the token; mint tokens with
 ``tools/local_token.py`` (``make token``). Existing keys are kept, so reprovisioning doesn't
@@ -12,35 +14,18 @@ Usage: uv run python -m tools.local_service   (or `make serve`, which also start
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import shutil
 import sys
-from collections.abc import Sequence
 from pathlib import Path
 
 import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from stateway_gateway import McpClientConnection, ToolCatalog
-from stateway_policy import (
-    RegistrySnapshot,
-    ToolPolicySpec,
-    compile_bundle,
-    load_registry,
-    save_bundle,
-)
-from stateway_skills import (
-    build_bundle,
-    generate_keypair,
-    lint_skill,
-    load_private_key,
-    load_skill,
-    promote,
-    sign_bundle_digest,
-)
+from stateway_service import BuiltRelease, build_release
+from stateway_skills import generate_keypair, load_private_key, sign_bundle_digest
 
 from examples.governed_docs.docs_server import SAMPLE_DOCUMENTS, build_docs_server
 
@@ -55,21 +40,6 @@ AUDIENCE = "stateway-local"
 KEY_ID = "local-1"
 INTENT_CLAIM = "stateway_intent"
 SKILLS_KEY_ID = "local-skills"
-
-
-def _digest(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-async def _catalog(tools: Sequence[ToolPolicySpec], path: Path) -> None:
-    """Discover the docs server's tools the way the gateway will see them over HTTP, then
-    enable the ones the registry declares. Everything else, such as delete_doc, stays off."""
-    async with McpClientConnection(build_docs_server(dict(SAMPLE_DOCUMENTS))) as connection:
-        catalog = ToolCatalog()
-        catalog.discover("docs", await connection.list_tools())
-    for tool in tools:
-        catalog.enable(tool.name, owner="docs-team", policy_inputs=dict(tool.inputs))
-    catalog.save(path)
 
 
 def signing_key(out: Path) -> ec.EllipticCurvePrivateKey:
@@ -111,27 +81,17 @@ def _skills_key(out: Path) -> Ed25519PrivateKey:
     return key
 
 
-def _skills_bundle(registry: RegistrySnapshot, out: Path, config: Path) -> str:
-    """Promote the example's skills, bundle them and sign the bundle. Returns its digest."""
-    record = registry.agent(AGENT)
-    if record is None:
-        raise RuntimeError(f"The example registry has no {AGENT}")
-    entries = []
-    for name in record.skills:
-        skill = load_skill(EXAMPLE / "skills" / name)
-        if any(issue.severity == "error" for issue in lint_skill(skill)):
-            raise RuntimeError(f"Skill {name} fails lint")
-        entries.append((skill, promote(skill, "domain", approved_by=("docs-lead",))))
-    root = config / "skills-bundle"
-    shutil.rmtree(root, ignore_errors=True)
-    digest = build_bundle(entries, root)
+def _sign_skills(built: BuiltRelease, out: Path, config: Path) -> None:
+    """Sign the release's skills bundle with the local key and publish the public key."""
+    skills = built.release.skills
+    if skills is None:
+        raise RuntimeError("The example release has no skills bundle")
     key = _skills_key(out)
-    sign_bundle_digest(root, digest, key, SKILLS_KEY_ID)
+    sign_bundle_digest(built.directory / skills.path, skills.digest, key, SKILLS_KEY_ID)
     public = key.public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     (config / "skills-signing.pub.pem").write_bytes(public)
-    return digest
 
 
 def _jwks(key: ec.EllipticCurvePrivateKey) -> str:
@@ -139,13 +99,20 @@ def _jwks(key: ec.EllipticCurvePrivateKey) -> str:
     return json.dumps({"keys": [public | {"kid": KEY_ID, "alg": "ES256", "use": "sig"}]}, indent=2)
 
 
-def _service_toml(bundle_digest: str, catalog_digest: str, skills_digest: str) -> str:
+def _service_toml(built: BuiltRelease) -> str:
+    # Each artifact is pinned on its own line, with the digests the release index gives, so
+    # one of them can be replaced and reloaded by hand. A deployment can instead set
+    # `release` and `release_digest`.
+    release = built.release
+    if release.skills is None:
+        raise RuntimeError("The example release has no skills bundle")
+    tools = json.dumps(list(release.allowlists[AGENT]))
     return f"""# Generated by tools/local_service.py for local use. Paths are inside the container.
 tenant_id = "local"
-policy_bundle = "/etc/stateway/policy-bundle.json"
-policy_bundle_digest = "{bundle_digest}"
-catalog = "/etc/stateway/tool-catalog.json"
-catalog_digest = "{catalog_digest}"
+policy_bundle = "/etc/stateway/release/{release.policy_bundle.path}"
+policy_bundle_digest = "{release.policy_bundle.digest}"
+catalog = "/etc/stateway/release/{release.catalog.path}"
+catalog_digest = "{release.catalog.digest}"
 decision_log = "/var/lib/stateway/decisions.jsonl"
 trace_log = "/var/lib/stateway/trace.jsonl"
 approvals_db = "/var/lib/stateway/approvals.db"
@@ -155,7 +122,7 @@ approval_timeout_seconds = 120
 docs = "http://docs:8081/mcp"
 
 [allowlists]
-{AGENT} = ["list_docs", "read_doc", "write_doc"]
+{AGENT} = {tools}
 
 [identities]
 "{AGENT_SUBJECT}" = "{AGENT}"
@@ -173,8 +140,8 @@ agents = []
 tools = []
 
 [skills]
-bundle = "/etc/stateway/skills-bundle"
-bundle_digest = "{skills_digest}"
+bundle = "/etc/stateway/release/{release.skills.path}"
+bundle_digest = "{release.skills.digest}"
 trusted_keys = {{ {SKILLS_KEY_ID} = "/etc/stateway/skills-signing.pub.pem" }}
 
 [auth]
@@ -187,21 +154,28 @@ intent_claim = "{INTENT_CLAIM}"
 
 
 def provision(out: Path) -> None:
-    """Write the bundles, catalog, config and public keys under ``out``, and create the
+    """Build the release and write the config and public keys under ``out``, and create the
     private signing keys there on first use."""
     config = out / "config"
     config.mkdir(parents=True, exist_ok=True)
-    registry = load_registry(EXAMPLE / "registry.toml")
-    bundle, catalog = config / "policy-bundle.json", config / "tool-catalog.json"
-    asyncio.run(_catalog(registry.tools, catalog))
-    compiled = compile_bundle(registry)
-    save_bundle(compiled, bundle)
+    release = config / "release"
+    shutil.rmtree(release, ignore_errors=True)
+    # Old layouts kept these beside the config.
+    for stale in ("policy-bundle.json", "tool-catalog.json"):
+        (config / stale).unlink(missing_ok=True)
+    shutil.rmtree(config / "skills-bundle", ignore_errors=True)
+    # The docs server runs in process here; the service reaches it over HTTP. Its tools are
+    # checked against the example's committed stateway.lock.
+    built = asyncio.run(
+        build_release(
+            EXAMPLE / "stateway.toml",
+            release,
+            servers={"docs": build_docs_server(dict(SAMPLE_DOCUMENTS))},
+        )
+    )
+    _sign_skills(built, out, config)
     (config / "jwks.json").write_text(_jwks(signing_key(out)), encoding="utf-8")
-    skills_digest = _skills_bundle(registry, out, config)
-    # The policy and skills bundles are pinned by their content digests; the catalog by its
-    # file's SHA-256. The skills bundle is also signed.
-    toml = _service_toml(compiled.digest, _digest(catalog), skills_digest)
-    (config / "service.toml").write_text(toml, encoding="utf-8")
+    (config / "service.toml").write_text(_service_toml(built), encoding="utf-8")
 
 
 def main() -> int:

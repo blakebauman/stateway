@@ -34,6 +34,29 @@ Keep these invariants: deny by default; the decision record is fsynced before a 
 and decision records hold only declared policy inputs, never prompts or tool content; policy
 decisions are deterministic.
 
+## Web
+
+`web/` is a pnpm workspace (Node 24) for browser interfaces, apart from the Python workspace.
+`web/workbench` is the workbench ([ADR-0011](docs/architecture/adr/0011-workbench.md)): React
+Router with server rendering off, built to static files under `/workbench/`. `web/ui` holds its
+React primitives (shadcn/ui on Radix), its theme (`src/theme.css`) and the utilities they are
+written in. [web/DESIGN.md](web/DESIGN.md) describes the design system.
+
+- Anything that shows an agent at work (a conversation, a tool call, a choice put to the
+  person, the message field) is composed from shadcn's
+  [AI Elements](https://ui.shadcn.com/docs/ai-elements) on the `web/ui` primitives, in the Radix
+  variant. Their examples use the AI SDK; here run events are mapped to them
+  (`app/lib/transcript.ts`), and the AI SDK is not a dependency.
+
+- Pin every version exactly in the catalog in `web/pnpm-workspace.yaml`, and nowhere else.
+- `make web-check` runs Biome, `tsc`, Vitest and the build. `make check` does not run it.
+  The image build runs the same checks in its own stage, so CI's `container` job covers them,
+  and ships the output in the `stateway-service` wheel; the runtime image holds no Node.
+- `stateway dev --workbench web/workbench/build/client` serves a local build at `/workbench/`.
+- `pnpm dev` in `web/workbench` serves the page and sends `/v1` to a local `stateway dev`
+  (`STATEWAY_URL`, default `http://127.0.0.1:8080`).
+- Run content stays in the page's memory. Never write it, or a token, to browser storage.
+
 ## Python module and package organization
 
 - Each distribution lives in `packages/<name>/` with its import package under
@@ -70,8 +93,8 @@ make release        # isolated build and install check
 
 `make schemas` regenerates the format schemas, `make example` runs the offline example into
 `build/example`, and `make image-check` builds the service image and checks its user.
-`make serve` runs central mode locally in Docker (`deploy/local/compose.yaml`, provisioned by
-`tools/local_service.py` into `build/local/`), `make agent` runs the example agent against it
+`make serve` runs central mode locally in Docker (`deploy/local/compose.yaml`; `tools/local_service.py`
+builds the example app's release into `build/local/`), `make agent` runs the example agent against it
 with a real model (`examples/governed_docs/central.py`), `make eval` evaluates the example skills
 with a real model (`examples/governed_docs/evals.py`), `make approvals` acts as the approver,
 `make token` mints local JWTs
@@ -111,5 +134,7 @@ Organize tests by the behavior they exercise. Pytest uses `--import-mode=importl
 ## Third-party code
 
 Do not copy or adapt source, fixtures or test suites from other projects into this repository.
-Use maintained libraries as ordinary PyPI dependencies instead. The repository carries no
+Use maintained libraries as ordinary PyPI dependencies instead. The one exception is `web/ui/src`:
+shadcn/ui components are distributed as source (MIT), so they are added there with the shadcn
+CLI and nowhere else. The repository carries no
 third-party notice files, and the tests and release check fail if one appears.

@@ -26,6 +26,10 @@ stateway puts a policy enforcement point in front of every agent tool call:
   holds the run's intent. Tool calls take the same decision path as every other call. A run's
   prompts, model output and tool results stay in memory and are readable only by the caller
   that started it.
+- **Workbench.** When configured, the service serves a browser page from its own origin.
+  The page's files need no identity; every request the page makes is verified like any other
+  caller's. The page loads nothing from other origins, can't be framed, and keeps run content
+  in memory only.
 - **Governed tools.** New tools are disabled by default. A changed description or schema
   hides the tool until its owner approves it again, and the service re-checks its upstream
   servers at startup and periodically. While a server's tools can't be checked, they are
@@ -50,6 +54,12 @@ stateway puts a policy enforcement point in front of every agent tool call:
 - **Hosted runs put content and model credentials in the service process.** With `[runs]`,
   the process that writes the decision log also holds model API keys and, in memory, the
   content of runs in flight. Leave `[runs]` out of a deployment that must keep them apart.
+- **The workbench's styles allow inline style attributes.** Its content security policy
+  permits `'unsafe-inline'` for styles, which the components need. Scripts are limited to the
+  service's origin and the page's own hashed bootstrap scripts.
+- **Under `stateway dev`, the workbench link holds the local token.** It is in the URL
+  fragment, which isn't sent to the server, but it is printed to the terminal and may stay in
+  shell scrollback. The token works only against the local development service.
 - **A hosted run's caller chooses its intent.** The calling application names the intent when
   it starts a run, and it is fixed for that run. Grant `[callers]` only to applications you
   trust to choose it.

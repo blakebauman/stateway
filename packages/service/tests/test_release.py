@@ -1,9 +1,13 @@
 """The app manifest: checking an app's sources and building a pinned release."""
 
 import asyncio
+import base64
+import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import httpx2
 import pytest
 from mcp.server.mcpserver import MCPServer
 from stateway_policy import load_bundle
@@ -14,6 +18,7 @@ from stateway_service import (
     ConfigurationError,
     Release,
     ToolLock,
+    build_app,
     build_release,
     check_app,
     dependencies,
@@ -22,6 +27,7 @@ from stateway_service import (
 )
 from stateway_service.cli import main
 from stateway_service.dev import prepare_dev
+from stateway_service.workbench import Workbench, WorkbenchError
 from stateway_skills import SkillBundle
 
 REGISTRY = """
@@ -326,3 +332,103 @@ allow_plain_http = true
     without_address = app(tmp_path / "other", MANIFEST)
     with pytest.raises(BuildError, match=r"\[dev\.servers\] has no address for: docs"):
         await prepare_dev(without_address, tmp_path / "other" / ".stateway" / "dev")
+
+
+PAGE = (
+    b"<!DOCTYPE html><html><head><script>var theme = 1;</script></head><body>"
+    b'<script type="module" src="/workbench/assets/app-1a2b.js"></script>'
+    b"<script>window.boot = {};</script></body></html>"
+)
+
+
+def built_workbench(directory: Path) -> Path:
+    (directory / "assets").mkdir(parents=True)
+    (directory / "index.html").write_bytes(PAGE)
+    (directory / "assets" / "app-1a2b.js").write_text("export {};", encoding="utf-8")
+    return directory
+
+
+def test_the_workbench_serves_its_page_files_and_nothing_outside_them(tmp_path: Path) -> None:
+    (tmp_path / "secret.txt").write_text("outside", encoding="utf-8")
+    workbench = Workbench(built_workbench(tmp_path / "client"))
+
+    page = workbench.response("")
+    assert page.status_code == 200 and page.body == PAGE
+    assert page.headers["cache-control"] == "no-store"
+    assert page.headers["x-frame-options"] == "DENY"
+    policy = page.headers["content-security-policy"]
+    scripts = next(part for part in policy.split("; ") if part.startswith("script-src"))
+    # Both inline scripts are allowed by hash; nothing inline is allowed otherwise.
+    expected = [
+        "'sha256-" + base64.b64encode(hashlib.sha256(script).digest()).decode() + "'"
+        for script in (b"var theme = 1;", b"window.boot = {};")
+    ]
+    assert scripts.split(" ") == ["script-src", "'self'", *expected]
+    assert "unsafe-inline" not in scripts and "connect-src 'self'" in policy
+
+    asset = workbench.response("assets/app-1a2b.js")
+    assert asset.status_code == 200 and "immutable" in asset.headers["cache-control"]
+    assert asset.headers["content-type"].startswith("text/javascript")
+    assert "content-security-policy" not in asset.headers
+    # A route of the page gets the page; a missing file and a path outside get 404.
+    assert workbench.response("approvals").body == PAGE
+    assert workbench.response("assets/missing.js").status_code == 404
+    assert workbench.response("../secret.txt").status_code == 404
+    assert workbench.response("assets/../../secret.txt").status_code == 404
+
+    with pytest.raises(WorkbenchError, match="No workbench"):
+        Workbench(tmp_path / "absent")
+
+
+@pytest.mark.asyncio
+async def test_dev_serves_the_workbench_without_a_token_and_the_api_with_one(
+    tmp_path: Path,
+) -> None:
+    dev = '\n[dev.servers]\ndocs = "http://127.0.0.1:9000/mcp"\n\n[dev.models.m]\n'
+    dev += 'base_url = "http://127.0.0.1:11434/v1"\nallow_plain_http = true\n'
+    manifest = app(tmp_path / "app", MANIFEST + dev)
+    upstream = {"docs": server()}
+    await build_release(manifest, tmp_path / "first", servers=upstream, update_lock=True)
+    state = tmp_path / "app" / ".stateway" / "dev"
+    client_dir = built_workbench(tmp_path / "client")
+
+    plain = await prepare_dev(manifest, state, servers=upstream, environ={})
+    assert not plain.workbench, "a checkout has no packaged workbench"
+    local = await prepare_dev(manifest, state, servers=upstream, environ={}, workbench=client_dir)
+    assert local.workbench
+    service = replace(dependencies(load_config(local.config), local.environ), upstreams=upstream)
+    web = build_app(service)
+    async with web.router.lifespan_context(web):
+        transport = httpx2.ASGITransport(app=web)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            assert (await http.get("/workbench")).status_code == 308
+            page = await http.get("/workbench/")
+            assert page.status_code == 200 and page.content == PAGE
+            assert (await http.get("/workbench/assets/app-1a2b.js")).status_code == 200
+            # Only reading the files is open: the API still needs the caller.
+            assert (await http.post("/workbench/")).status_code == 401
+            assert (await http.get("/v1/runs/run_x")).status_code == 401
+    service.enforcer.log.close()
+
+    # Without [workbench] the path needs a caller like any other, and then isn't found.
+    text = local.config.read_text(encoding="utf-8")
+    local.config.write_text(text.split("[workbench]")[0] + '[auth]\nmode = "static"\n')
+    off = replace(dependencies(load_config(local.config), local.environ), upstreams=upstream)
+    web = build_app(off)
+    async with web.router.lifespan_context(web):
+        transport = httpx2.ASGITransport(app=web)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            assert (await http.get("/workbench/")).status_code == 401
+            token = local.caller_token.read_text().strip()
+            found = await http.get("/workbench/", headers={"authorization": f"Bearer {token}"})
+            assert found.status_code in {403, 404}
+    off.enforcer.log.close()
+
+    local.config.write_text(text.replace(str(client_dir.resolve()), str(tmp_path / "absent")))
+    with pytest.raises(ConfigurationError, match="No workbench"):
+        dependencies(load_config(local.config), local.environ)
+    local.config.write_text(
+        text.replace("[runs]\n", "").split("[callers.")[0] + text[text.index("[workbench]") :]
+    )
+    with pytest.raises(ValueError, match="needs a \\[runs\\] section"):
+        load_config(local.config)

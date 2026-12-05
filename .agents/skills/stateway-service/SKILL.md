@@ -48,6 +48,12 @@ with `--update-lock`.
 folder under its state directory and keeps the tokens and data; the generated `service.toml`
 uses static tokens, so nothing in it may be reused for a deployment.
 
+`workbench.py` serves the built workbench under `/workbench` (ADR-0011). Its files are the only
+routes besides `/health` and `/ready` that need no identity, and only for `GET`. Keep it to
+static files: anything that reads deployment state belongs behind `_Identity`. The content
+security policy is computed from the page's inline scripts at startup, so a rebuilt page needs
+a restart. The image build copies the built files to `stateway_service/workbench_assets`.
+
 Hosted runs (`runs.py`, ADR-0009) are off unless `[runs]` is configured. A run caller is a
 third kind of principal: a verified subject in `[callers]`, never also an agent, allowed only
 on `/v1/runs`. `start_run` in `app.py` takes the agent from the caller's grant, the user from

@@ -209,7 +209,15 @@ async def test_the_central_example_runs_the_registry_agent(tmp_path: Path) -> No
 async def test_served_skills_are_listed_verified_and_pinned(tmp_path: Path) -> None:
     service = await asyncio.to_thread(_service, tmp_path, dict(SAMPLE_DOCUMENTS))
     token = mint(tmp_path, intent="answer_question")
-    skill_file = tmp_path / "config" / "skills-bundle" / "skills" / "answer-from-docs" / "SKILL.md"
+    skill_file = (
+        tmp_path
+        / "config"
+        / "release"
+        / "skills-bundle"
+        / "skills"
+        / "answer-from-docs"
+        / "SKILL.md"
+    )
     async with _running(service) as transport:
         session = Session(intent="answer_question")
         async with CentralService(BASE, token=token, session=session, transport=transport) as c:
@@ -240,7 +248,7 @@ def _publish_skills(tmp_path: Path, note: str) -> str:
         (skill, promote(skill, "domain", approved_by=("docs-lead",)))
         for skill in (load_skill(source / name) for name in ("answer-from-docs", "update-docs"))
     ]
-    root = tmp_path / "config" / "skills-bundle-2"
+    root = tmp_path / "config" / "release" / "skills-bundle-2"
     digest = build_bundle(entries, root)
     key = load_private_key(tmp_path / "skills-signing-key.pem")
     sign_bundle_digest(root, digest, key, "local-skills")
