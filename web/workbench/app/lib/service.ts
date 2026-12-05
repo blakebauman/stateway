@@ -31,12 +31,16 @@ export class Service {
     return this.#send(path, signal === undefined ? {} : { signal }, {});
   }
 
-  post(path: string, body: unknown): Promise<Reply> {
+  post(path: string, body: unknown, method: 'POST' | 'PUT' = 'POST'): Promise<Reply> {
     return this.#send(
       path,
-      { method: 'POST', body: JSON.stringify(body) },
+      { method, body: JSON.stringify(body) },
       { 'content-type': 'application/json' },
     );
+  }
+
+  put(path: string, body: unknown): Promise<Reply> {
+    return this.post(path, body, 'PUT');
   }
 }
 

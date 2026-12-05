@@ -67,7 +67,8 @@
   - [x] Run the web checks in CI, in the image build.
   - [x] Approvals, the decisions view and the loaded release, with the `viewer` role.
   - [ ] A trace summary for viewers.
-  - [ ] Authoring under `stateway dev`: edit the app, check and build.
+  - [x] Authoring under `stateway dev`: edit the app's files, check, build and reload.
+  - [ ] Manage the tool catalog under `stateway dev`: see what each server offers and what changed.
   - [ ] Evals and replay.
 - [ ] A first chat channel, with approvals in the channel.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.

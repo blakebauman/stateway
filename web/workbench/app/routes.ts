@@ -6,5 +6,6 @@ export default [
     route('approvals', 'routes/approvals.tsx'),
     route('decisions', 'routes/decisions.tsx'),
     route('release', 'routes/release.tsx'),
+    route('app', 'routes/app.tsx'),
   ]),
 ] satisfies RouteConfig;
