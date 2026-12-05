@@ -15,6 +15,7 @@ import {
   filePath,
   fileText,
   needsApproval,
+  replayResult,
   toolReport,
 } from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
@@ -288,4 +289,34 @@ test('the tool report says when descriptions wait for approval', () => {
     problems: ['stateway.toml: bad'],
   });
   expect(toolReport({ status: 403, body: {} })).toBeUndefined();
+});
+
+test('a replay reply becomes counts and the decisions that would change', () => {
+  const change = { decision_id: 'd1', tool: 'read_doc', recorded: 'allow', candidate: 'deny' };
+  expect(
+    replayResult({
+      status: 200,
+      body: {
+        total: 2,
+        unchanged: 1,
+        newly_denied: 1,
+        newly_allowed: 0,
+        candidate_digest: 'sha256:a',
+        running_digest: 'sha256:b',
+        changes: [change, {}],
+      },
+    }),
+  ).toEqual({
+    kind: 'replayed',
+    total: 2,
+    unchanged: 1,
+    newlyDenied: 1,
+    newlyAllowed: 0,
+    samePolicy: false,
+    changes: [change],
+  });
+  expect(replayResult({ status: 422, body: { problems: ['registry.toml: bad'] } })).toEqual({
+    kind: 'failed',
+    problems: ['registry.toml: bad'],
+  });
 });
