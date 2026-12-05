@@ -65,7 +65,10 @@
   - [x] The playground page in `web/workbench`.
   - [x] Serve it from the service at `/workbench`, and ship it in the image.
   - [x] Run the web checks in CI, in the image build.
-  - [ ] Approvals and the decisions view, with the `viewer` role.
+  - [x] Approvals, the decisions view and the loaded release, with the `viewer` role.
+  - [ ] A trace summary for viewers.
+  - [ ] Authoring under `stateway dev`: edit the app, check and build.
+  - [ ] Evals and replay.
 - [ ] A first chat channel, with approvals in the channel.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.

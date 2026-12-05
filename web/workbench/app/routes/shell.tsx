@@ -1,8 +1,13 @@
 import { cn } from '@stateway/ui/lib/utils';
-import { MessagesSquare } from 'lucide-react';
+import { Boxes, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router';
 
-const NAV = [{ to: '/', label: 'Playground', icon: MessagesSquare }] as const;
+const NAV = [
+  { to: '/', label: 'Playground', icon: MessagesSquare },
+  { to: '/approvals', label: 'Approvals', icon: UserCheck },
+  { to: '/decisions', label: 'Decisions', icon: ListChecks },
+  { to: '/release', label: 'Release', icon: Boxes },
+] as const;
 
 /** The workbench's pages, with navigation beside them. */
 export default function Shell() {

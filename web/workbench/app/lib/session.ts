@@ -14,9 +14,11 @@ export function tokenFromFragment(fragment: string): string | undefined {
 }
 
 export function sessionToken(): string | undefined {
-  if (token === undefined && typeof window !== 'undefined') {
-    token = tokenFromFragment(window.location.hash);
-    if (token !== undefined) {
+  if (typeof window !== 'undefined') {
+    // A link opened in a page that already holds a token replaces it, and is removed too.
+    const found = tokenFromFragment(window.location.hash);
+    if (found !== undefined) {
+      token = found;
       const { pathname, search } = window.location;
       window.history.replaceState(window.history.state, '', pathname + search);
     }
