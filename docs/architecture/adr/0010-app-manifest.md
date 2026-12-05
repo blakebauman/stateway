@@ -80,7 +80,7 @@ changed description needs approval, and people declare intents
 
 ## Consequences
 
-- `tools/local_service.py` shrinks to key generation and a call to the build. `make serve`
+- `tools/local_service.py` shrinks to key generation, signing and a call to the build. `make serve`
   and `make agent` keep working, and the example gains a `stateway.toml` and a
   `stateway.lock`.
 - The build doesn't sign. Signing a skills bundle stays a separate step with the operator's

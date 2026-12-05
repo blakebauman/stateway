@@ -30,10 +30,12 @@ def test_provisioned_config_pins_what_it_ships(tmp_path: Path) -> None:
     provision(tmp_path)
     service = load_config(_local_config(tmp_path))
     config = tmp_path / "config"
-    load_bundle(config / "policy-bundle.json", expected_digest=service.policy_bundle_digest)
-    catalog_bytes = (config / "tool-catalog.json").read_bytes()
+    load_bundle(
+        config / "release" / "policy-bundle.json", expected_digest=service.policy_bundle_digest
+    )
+    catalog_bytes = (config / "release" / "tool-catalog.json").read_bytes()
     assert service.catalog_digest == "sha256:" + hashlib.sha256(catalog_bytes).hexdigest()
-    catalog = ToolCatalog.load(config / "tool-catalog.json")
+    catalog = ToolCatalog.load(config / "release" / "tool-catalog.json")
     usable = {entry.name for entry in catalog.entries() if entry.usable}
     assert usable == {"list_docs", "read_doc", "write_doc"}, "delete_doc stays disabled"
     key = tmp_path / "signing-key.pem"
