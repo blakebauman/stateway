@@ -444,6 +444,71 @@ async def test_escalated_call_waits_for_a_human_approval(tmp_path: Path) -> None
     assert record.approval is not None and record.approval.approver == "lead@example.com"
 
 
+VIEWER_TOKEN = "viewer-token-for-tests"  # noqa: S105 - a test credential
+
+
+@pytest.mark.asyncio
+async def test_viewers_read_decisions_and_what_is_loaded_and_nothing_else(
+    tmp_path: Path,
+) -> None:
+    service = replace(
+        await approval_deps(tmp_path, {"docs/a.md": "text"}),
+        verifier=StaticTokenVerifier(
+            {
+                hash_token(TOKEN): "svc:docs",
+                hash_token(APPROVER_TOKEN): "user:lead",
+                hash_token(VIEWER_TOKEN): "user:audit",
+            }
+        ),
+        viewers=frozenset({"user:audit"}),
+    )
+    agent = {"authorization": f"Bearer {TOKEN}"}
+    approver = {"authorization": f"Bearer {APPROVER_TOKEN}"}
+    viewer = {"authorization": f"Bearer {VIEWER_TOKEN}"}
+    body = {"tool": "read_doc", "intent": "edit", "inputs": {"path": "docs/a.md"}}
+    async with running(service, {}) as http:
+        empty = await http.get("/v1/audit/decisions", headers=viewer)
+        for _ in range(3):
+            assert (await http.post("/v1/decisions", json=body, headers=agent)).status_code == 200
+        first = await http.get("/v1/audit/decisions?limit=2", headers=viewer)
+        rest = await http.get("/v1/audit/decisions?limit=2&before=1", headers=viewer)
+        loaded = await http.get("/v1/audit/release", headers=viewer)
+        refused = [
+            await http.get("/v1/audit/decisions", headers=agent),
+            await http.get("/v1/audit/release", headers=approver),
+            await http.post("/v1/decisions", json=body, headers=viewer),
+            await http.get("/v1/approvals", headers=viewer),
+            await http.post("/v1/runs", json={}, headers=viewer),
+        ]
+        invalid = [
+            await http.get(f"/v1/audit/decisions?{query}", headers=viewer)
+            for query in ("limit=0", "limit=201", "limit=many", "before=-1")
+        ]
+        unknown = await http.get("/v1/audit/decisions")
+    assert empty.json() == {"decisions": [], "before": None}
+    page = first.json()
+    assert [record["sequence"] for record in page["decisions"]] == [2, 1]
+    assert page["before"] == 1
+    assert page["decisions"][0]["schema"] == "stateway.decision.v1"
+    assert page["decisions"][0]["request"]["inputs"] == {"path": "docs/a.md"}
+    assert [record["sequence"] for record in rest.json()["decisions"]] == [0]
+    assert rest.json()["before"] is None
+    assert [response.status_code for response in refused] == [403] * 5
+    assert [response.status_code for response in invalid] == [422] * 4
+    assert unknown.status_code == 401
+
+    release = loaded.json()
+    bundle = service.enforcer.pdp.bundle
+    assert release["policy_bundle"] == {"version": bundle.version, "digest": bundle.digest}
+    assert release["tenant_id"] == "default" and release["skills"] is None
+    (docs,) = release["agents"]
+    assert (docs["agent_id"], docs["revoked"]) == ("docs", False)
+    assert "edit" in {intent["name"] for intent in docs["intents"]}
+    assert {"name": "read_doc", "server": "docs", "usable": True, "revoked": False} in release[
+        "tools"
+    ]
+
+
 def test_config_keeps_agents_and_approvers_apart(tmp_path: Path) -> None:
     bundle = compile_bundle(registry())
     save_bundle(bundle, tmp_path / "bundle.json")
@@ -466,6 +531,16 @@ mode = "static"
 """)
     env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs"}
     with pytest.raises(ConfigurationError, match="both agents and approvers"):
+        dependencies(load_config(tmp_path / "service.toml"), env)
+
+    text = (tmp_path / "service.toml").read_text()
+    apart = text.replace('"svc:docs" = "docs pretending to be a person"', '"user:lead" = "Lead"')
+    (tmp_path / "service.toml").write_text('viewers = ["user:audit", "user:lead"]\n' + apart)
+    service = dependencies(load_config(tmp_path / "service.toml"), env)
+    assert service.viewers == {"user:audit", "user:lead"}
+    service.enforcer.log.close()
+    (tmp_path / "service.toml").write_text('viewers = ["svc:docs"]\n' + apart)
+    with pytest.raises(ConfigurationError, match="both agents and viewers"):
         dependencies(load_config(tmp_path / "service.toml"), env)
 
 

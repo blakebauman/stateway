@@ -62,9 +62,9 @@ A workbench is a web interface for that. It runs into four existing rules:
    the manifest, the registry, the skills and the tool lock in the app directory, and run
    `check` and `build`. The developer commits the result. These routes don't exist in
    `stateway serve`.
-4. **A `viewer` role reads the audit trail.** `[viewers]` lists verified subjects that may
-   call new read-only routes: recent decisions from the local log, the loaded release, and
-   the trace summary. Viewers can't start runs or decide approvals. Decision records name
+4. **A `viewer` role reads the audit trail.** `viewers` lists verified subjects that may
+   call new read-only routes under `/v1/audit`: recent decisions from the local log, the
+   loaded release, and the trace summary. Viewers can't start runs or decide approvals. Decision records name
    users and policy inputs, so this role is granted like audit access.
 5. **The playground holds its conversation in the page.** It starts runs through `/v1/runs`
    and reads their events. Content lives in the page's memory and is gone on reload. It is

@@ -256,6 +256,9 @@ class ServiceConfig(BaseModel):
     identities: dict[str, str] = Field(default_factory=dict)
     approvals_db: Path | None = None
     approvers: dict[str, str] = Field(default_factory=dict)
+    viewers: tuple[str, ...] = ()
+    """Verified subjects that may read the audit routes: recent decisions and what is
+    loaded. Decision records name users and policy inputs, so grant it like audit access."""
     shipping: ShippingConfig | None = None
     revoked: RevokedConfig = RevokedConfig()
     skills: SkillsConfig | None = None
@@ -297,6 +300,7 @@ _RELOADED = frozenset(
         "identities",
         "approvers",
         "callers",
+        "viewers",
         "release",
         "release_digest",
         "intent_rules",
@@ -478,6 +482,7 @@ def dependencies(
         runs=runs,
         workbench=_workbench(config),
         callers=state.callers,
+        viewers=state.viewers or frozenset(),
         intent_rules=state.intent_rules,
         shippers=shippers,
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
@@ -544,6 +549,8 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
         raise ConfigurationError("approvers need approvals_db")
     if overlap := set(config.identities) & set(config.callers):
         raise ConfigurationError(f"Subjects cannot be both agents and callers: {sorted(overlap)}")
+    if overlap := set(config.identities) & set(config.viewers):
+        raise ConfigurationError(f"Subjects cannot be both agents and viewers: {sorted(overlap)}")
     for agent_id, rules in config.intent_rules.items():
         record = bundle.registry.agent(agent_id)
         declared = {intent.name for intent in record.intents} if record is not None else set()
@@ -578,6 +585,7 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
             for subject, caller in config.callers.items()
         },
         intent_rules=dict(config.intent_rules),
+        viewers=frozenset(config.viewers),
     )
 
 

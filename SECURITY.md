@@ -26,6 +26,10 @@ stateway puts a policy enforcement point in front of every agent tool call:
   holds the run's intent. Tool calls take the same decision path as every other call. A run's
   prompts, model output and tool results stay in memory and are readable only by the caller
   that started it.
+- **Viewers.** Subjects listed in `viewers` may read recent decision records and what the
+  service has loaded, through read-only routes. They can't call tools, start runs or decide
+  approvals, and an agent identity can't be a viewer. Decision records name users and
+  declared policy inputs, so the role is audit access.
 - **Workbench.** When configured, the service serves a browser page from its own origin.
   The page's files need no identity; every request the page makes is verified like any other
   caller's. The page loads nothing from other origins, can't be framed, and keeps run content

@@ -256,6 +256,9 @@ def _dev(args: argparse.Namespace) -> int:
         # The token rides in the fragment, which a browser never sends to a server.
         token = local.caller_token.read_text(encoding="utf-8").strip()
         print(f"  workbench:      {url}/workbench/#token={token}")
+        # A second person decides approvals, so that link carries the approver's token.
+        approver = local.approver_token.read_text(encoding="utf-8").strip()
+        print(f"  approvals:      {url}/workbench/approvals#token={approver}")
     print(
         f'  start a run:    curl -s {url}/v1/runs -H "authorization: Bearer '
         f'$(cat {local.caller_token})" -d \'{{"agent": "{local.agents[0]}", '

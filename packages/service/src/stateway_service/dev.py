@@ -149,8 +149,8 @@ async def prepare_dev(
 ) -> DevEnvironment:
     """Build the app into ``directory`` and write the local service configuration.
 
-    The local caller ``dev`` may run every agent and sees tool content; ``dev-approver``
-    decides approvals. Both use static tokens stored under ``directory``.
+    The local caller ``dev`` may run every agent, sees tool content and reads the audit
+    routes; ``dev-approver`` decides approvals. Both use static tokens stored under ``directory``.
     """
     manifest = load_manifest(manifest_path)
     missing = sorted(set(manifest.servers) - set(manifest.dev.servers))
@@ -191,6 +191,7 @@ def _configure(
         f'decision_log = "data/decisions.jsonl"\n'
         f'trace_log = "data/trace.jsonl"\n'
         f'approvals_db = "data/approvals.db"\n'
+        f"viewers = [{json.dumps(CALLER)}]\n"
         f"port = {chosen_port}\n",
         _table("servers", manifest.dev.servers),
         _table("approvers", {APPROVER: "Local approver"}),

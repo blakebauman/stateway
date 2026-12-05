@@ -12,6 +12,8 @@ or as the container image built from the repository's `Dockerfile`.
 | `/mcp` | agent | Stateless MCP over Streamable HTTP. Lists only the caller's visible tools; every call is decided and recorded before it is forwarded. |
 | `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
 | `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
+| `GET /v1/audit/decisions` | viewer | Recent decision records from the local log, newest first. Query: `limit` (1 to 200, default 50) and `before`, a sequence number. The reply's `before` is where to continue for older records, or `null` when the local log has no more. |
+| `GET /v1/audit/release` | viewer | What is loaded: the policy bundle's version and digest, the skills digest, the registered agents with their intents, and the catalog's tools with whether each is approved or revoked |
 | `POST /v1/runs` | caller | Start a hosted run. Body: `agent`, `intent`, `input` and optional `history`. Returns `202` with the `run_id`. |
 | `GET /v1/runs/{run_id}` | caller | The run's state and how many events it has |
 | `GET /v1/runs/{run_id}/events` | caller | The run's events as server-sent events. Resume with `Last-Event-ID` or `?after=`. |
@@ -41,6 +43,15 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
    people allowed to decide escalations. A subject cannot be in both, so an agent can never
    approve its own escalation. Unknown subjects get 401. A known subject on the wrong kind of
    route gets 403.
+3. `viewers` lists subjects that may read the audit routes under `/v1/audit`, and nothing
+   else. A viewer can't be an agent, and a delegated token is never a viewer. Decision
+   records name users and policy inputs, so grant this like access to the audit log. The
+   routes read the service's local log; records already shipped and compacted away are in
+   the shipping destination.
+
+   ```toml
+   viewers = ["user:audit@example.com"]
+   ```
 
 ## Approvals
 
@@ -266,19 +277,28 @@ It is for development only. It needs a committed `stateway.lock`, an address in
 model. Its state lives in `.stateway/dev`, which shouldn't be committed: the release, the
 generated `service.toml`, the decision log, and two static tokens with mode 0600.
 
-- The token in `.stateway/dev/token` is the caller `dev`. It may run every agent and receives
-  tool arguments and results in run events.
+- The token in `.stateway/dev/token` is the caller `dev`. It may run every agent, receives
+  tool arguments and results in run events, and is a viewer.
 - The token in `.stateway/dev/approver-token` is the approver `dev-approver`, for
   `stateway approvals`.
-- When the workbench is available, the command prints a link to it. The installed image
+- When the workbench is available, the command prints two links: one to the workbench as
+  `dev`, and one to its approvals page as `dev-approver`. They are separate because the
+  person a run acts for can't approve its calls. The installed image
   carries the workbench; from a checkout, build it with `make web-check` and pass
   `--workbench web/workbench/build/client`.
 
 ## Workbench
 
-With a `[workbench]` section, the service serves the workbench at `/workbench/`: a page for
-trying an agent under an intent and seeing the policy decision for each tool call. It needs
-`[runs]`, since it starts hosted runs.
+With a `[workbench]` section, the service serves the workbench at `/workbench/`. It needs
+`[runs]`, since its playground starts hosted runs. Each page uses the routes of one role
+and says so when the person's access doesn't include it:
+
+| Page | Role | What it does |
+|---|---|---|
+| Playground | caller | Try an agent under an intent and see the policy decision for each tool call |
+| Approvals | approver | See the calls waiting for a person, and approve or deny each with a reason |
+| Decisions | viewer | Recent decision records, with the policies, inputs and approval behind each |
+| Release | viewer | The loaded policy bundle, agents, intents and tools |
 
 ```toml
 [workbench]
@@ -291,7 +311,8 @@ trying an agent under an intent and seeing the policy decision for each tool cal
   identity-aware proxy the proxy authenticates the browser and signs each request. Under
   `stateway dev` the printed link carries the local token in its fragment, which the page
   keeps in memory and removes from the address bar.
-- **Content.** The conversation lives in the page's memory and is gone on reload. Nothing is
+- **Content.** The conversation, the decisions and the pending approvals live in the page's
+  memory and are gone on reload. Nothing is
   written to browser storage except the light or dark theme choice.
 - **Browser rules.** The page is sent with a content security policy that allows scripts,
   fonts and requests from the service's own origin only, allows the page's inline bootstrap
@@ -363,7 +384,8 @@ Apply a change without a restart by sending `SIGHUP` to the service, for example
 file and applies these together: `[revoked]`, the policy bundle (checked against
 `policy_bundle_digest`), the tool catalog (checked against `catalog_digest`), the
 `[skills]` bundle (checked against its digest or trusted keys), `[allowlists]`,
-`[identities]` and `[approvers]`. Removing an approver or an agent identity this way takes
+`[identities]`, `[approvers]` and `viewers`. Removing an approver, a viewer or an agent
+identity this way takes
 effect on the next request. The new catalog is checked against the upstream servers before
 it is used. If anything fails to load
 or verify, nothing changes and the current policy stays in force. `/ready` reports the last
