@@ -66,7 +66,7 @@
   - [x] Serve it from the service at `/workbench`, and ship it in the image.
   - [x] Run the web checks in CI, in the image build.
   - [x] Approvals, the decisions view and the loaded release, with the `viewer` role.
-  - [ ] A trace summary for viewers.
+  - [x] Runs summarized from the trace log, for viewers.
   - [x] Authoring under `stateway dev`: edit the app's files, check, build and reload.
   - [ ] Manage the tool catalog under `stateway dev`: see what each server offers and what changed.
   - [ ] Evals and replay.
@@ -75,7 +75,7 @@
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP
   (ADR-0008).
-- [ ] A trace viewer for the local stack.
+- [x] A trace viewer for the local stack: the workbench's Runs and Decisions pages.
 - [ ] A model-backed `Decider`, once eval evidence shows it beats the rules.
 - [ ] A database-backed decision log, when scale calls for Cloud Run or Cloudflare Containers
   (ADR-0008).

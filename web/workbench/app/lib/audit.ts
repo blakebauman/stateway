@@ -88,3 +88,84 @@ export function release(reply: Reply): Release | undefined {
     Array.isArray(fields.tools);
   return ok ? (fields as unknown as Release) : undefined;
 }
+
+/** What the traces say about one run. Traces hold no prompts or tool content. */
+export interface RunSummary {
+  run_id: string;
+  first_event_at: string;
+  last_event_at: string;
+  agent_id: string | null;
+  intent: string | null;
+  model: string | null;
+  model_calls: number;
+  tool_calls: number;
+  denied: number;
+  escalated: number;
+  tool_errors: number;
+  input_tokens: number;
+  output_tokens: number;
+  end_reason: string | null;
+}
+
+function isRun(value: unknown): value is RunSummary {
+  const fields = record(value);
+  return typeof fields.run_id === 'string' && typeof fields.last_event_at === 'string';
+}
+
+export function runSummaries(reply: Reply): RunSummary[] | undefined {
+  const { runs } = record(reply.body);
+  if (reply.status !== 200 || !Array.isArray(runs)) return undefined;
+  return runs.filter(isRun);
+}
+
+/** One `stateway.trace.v1` event, with the fields this page shows. */
+export interface TraceEvent {
+  type: string;
+  ts: string;
+  turn?: number;
+  tool?: string;
+  outcome?: string;
+  reason_code?: string;
+  decision_id?: string;
+  executed?: boolean;
+  is_error?: boolean;
+  duration_ms?: number;
+  model?: string;
+  input_tokens?: number;
+  output_tokens?: number;
+  finish_reason?: string;
+  skill?: string;
+  intent?: string | null;
+  probability?: number;
+  reason?: string;
+  turns?: number;
+}
+
+export function traceEvents(reply: Reply): TraceEvent[] | undefined {
+  const { events } = record(reply.body);
+  if (reply.status !== 200 || !Array.isArray(events)) return undefined;
+  return events.filter(
+    (event): event is TraceEvent =>
+      typeof record(event).type === 'string' && typeof record(event).ts === 'string',
+  );
+}
+
+/** One line saying what a trace event records. */
+export function describeEvent(event: TraceEvent): string {
+  switch (event.type) {
+    case 'run_started':
+      return `Run started under intent ${event.intent ?? 'unknown'}`;
+    case 'intent_selected':
+      return `Intent ${event.outcome}: ${event.intent ?? 'none'} at ${Math.round((event.probability ?? 0) * 100)}%`;
+    case 'model_call':
+      return `Model call, turn ${event.turn}: ${event.input_tokens} in, ${event.output_tokens} out, ${event.duration_ms} ms, ${event.finish_reason}`;
+    case 'skill_loaded':
+      return `Skill loaded: ${event.skill}`;
+    case 'tool_call':
+      return `${event.tool}: ${event.outcome} (${event.reason_code})${event.executed ? `, ran in ${event.duration_ms} ms` : ', not run'}${event.is_error ? ', error' : ''}`;
+    case 'run_ended':
+      return `Run ended: ${event.reason} after ${event.turns} turns`;
+    default:
+      return event.type;
+  }
+}

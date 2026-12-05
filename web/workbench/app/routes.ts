@@ -5,6 +5,7 @@ export default [
     index('routes/playground.tsx'),
     route('approvals', 'routes/approvals.tsx'),
     route('decisions', 'routes/decisions.tsx'),
+    route('runs', 'routes/runs.tsx'),
     route('release', 'routes/release.tsx'),
     route('app', 'routes/app.tsx'),
   ]),

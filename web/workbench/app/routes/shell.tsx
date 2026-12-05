@@ -1,5 +1,5 @@
 import { cn } from '@stateway/ui/lib/utils';
-import { Boxes, FilePen, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
+import { Activity, Boxes, FilePen, ListChecks, MessagesSquare, UserCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet } from 'react-router';
 import { Service } from '../lib/service.ts';
@@ -9,6 +9,7 @@ const NAV = [
   { to: '/', label: 'Playground', icon: MessagesSquare },
   { to: '/approvals', label: 'Approvals', icon: UserCheck },
   { to: '/decisions', label: 'Decisions', icon: ListChecks },
+  { to: '/runs', label: 'Runs', icon: Activity },
   { to: '/release', label: 'Release', icon: Boxes },
 ] as const;
 
