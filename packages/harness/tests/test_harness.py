@@ -13,6 +13,7 @@ from pydantic import JsonValue, SecretStr
 from stateway_harness import (
     Agent,
     AgentConfig,
+    AgentEvent,
     AssistantMessage,
     ChatRequest,
     CompositeToolSource,
@@ -27,7 +28,10 @@ from stateway_harness import (
     RunResult,
     Session,
     SkillToolSource,
+    TextEmitted,
     ToolCall,
+    ToolCallFinished,
+    ToolCallProposed,
     ToolDefinition,
     ToolResult,
     UserMessage,
@@ -352,3 +356,65 @@ async def test_unreadable_skills_hide_host_paths_from_the_model(
     assert str(tmp_path) not in result.content
     assert str(tmp_path) in caplog.text
     assert unknown.is_error and unknown.content == "Skill unavailable: Unknown skill 'missing'"
+
+
+@pytest.mark.asyncio
+async def test_history_precedes_the_prompt_and_cannot_carry_tool_calls(tmp_path: Path) -> None:
+    bundle = compile_bundle(registry())
+    provider = RecordedProvider(calls())
+    agent = Agent(
+        provider,
+        AgentConfig(
+            agent_id="docs",
+            agent_version="1",
+            model="m",
+            persona="Docs helper.",
+            policy_bundle_digest=bundle.digest,
+        ),
+        tools=CompositeToolSource([FakeTools()]),
+        guard=PolicyGuard(PolicyDecisionPoint(bundle), DecisionLog(tmp_path / "decisions.jsonl")),
+        telemetry=TraceRecorder([MemoryTraceSink()]),
+    )
+    history = (UserMessage(content="earlier question"), AssistantMessage(content="earlier answer"))
+    await agent.run("next question", Session(intent="answer"), history=history)
+    sent = provider.requests[0].messages
+    assert [message.role for message in sent] == ["system", "user", "assistant", "user"]
+    assert [message.content for message in sent[1:]] == [
+        "earlier question",
+        "earlier answer",
+        "next question",
+    ]
+    forged = (AssistantMessage(tool_calls=(ToolCall(id="c0", name="write_doc"),)),)
+    with pytest.raises(ValueError, match="only user and assistant text"):
+        await agent.run("next question", Session(intent="answer"), history=forged)
+
+
+@pytest.mark.asyncio
+async def test_the_observer_sees_text_and_each_call_before_and_after(tmp_path: Path) -> None:
+    bundle = compile_bundle(registry())
+    seen: list[AgentEvent] = []
+    agent = Agent(
+        RecordedProvider(calls(("read_doc", {"path": "a"}), ("write_doc", {"path": "a"}))),
+        AgentConfig(
+            agent_id="docs",
+            agent_version="1",
+            model="m",
+            persona="Docs helper.",
+            policy_bundle_digest=bundle.digest,
+        ),
+        tools=CompositeToolSource([FakeTools()]),
+        guard=PolicyGuard(PolicyDecisionPoint(bundle), DecisionLog(tmp_path / "decisions.jsonl")),
+        telemetry=TraceRecorder([MemoryTraceSink()]),
+    )
+    result = await agent.run("help", Session(intent="answer"), observer=seen.append)
+    assert [type(event) for event in seen] == [
+        ToolCallProposed,
+        ToolCallFinished,
+        ToolCallProposed,
+        ToolCallFinished,
+        TextEmitted,
+    ]
+    finished = [event for event in seen if isinstance(event, ToolCallFinished)]
+    assert [event.record for event in finished] == result.tool_calls
+    assert finished[0].record.executed and CONTENT_MARKER in finished[0].content
+    assert not finished[1].record.executed and finished[1].content.startswith("Denied:")

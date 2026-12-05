@@ -21,6 +21,11 @@ stateway puts a policy enforcement point in front of every agent tool call:
   a JWT from an identity-aware proxy, or a hashed static token. RFC 8693 `act` delegation
   supplies the user an agent acts for. Approvers are a separate identity set and cannot be
   agents, and the user an agent acts for can't approve that agent's request.
+- **Hosted runs.** When the service runs an agent for a caller, the caller is a verified
+  subject limited to the agents listed for it, the user comes from its token, and the service
+  holds the run's intent. Tool calls take the same decision path as every other call. A run's
+  prompts, model output and tool results stay in memory and are readable only by the caller
+  that started it.
 - **Governed tools.** New tools are disabled by default. A changed description or schema
   hides the tool until its owner approves it again, and the service re-checks its upstream
   servers at startup and periodically. While a server's tools can't be checked, they are
@@ -42,6 +47,12 @@ stateway puts a policy enforcement point in front of every agent tool call:
   declared intents, but a compromised agent could switch to its most permissive one. Set
   `[auth] intent_claim` so the signed token decides the intent; a request that names another
   intent is then denied.
+- **Hosted runs put content and model credentials in the service process.** With `[runs]`,
+  the process that writes the decision log also holds model API keys and, in memory, the
+  content of runs in flight. Leave `[runs]` out of a deployment that must keep them apart.
+- **A hosted run's caller chooses its intent.** The calling application names the intent when
+  it starts a run, and it is fixed for that run. Grant `[callers]` only to applications you
+  trust to choose it.
 - **The local log is not a standalone trust anchor.** Someone who can rewrite the local log
   file can truncate it or forge a compaction anchor without the local chain noticing.
   Ship the log to object storage and use `stateway verify-log` to check the local log against

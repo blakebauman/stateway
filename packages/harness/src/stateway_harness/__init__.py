@@ -1,6 +1,17 @@
 """A governed agent loop: provider protocol, progressive skills and guard hooks."""
 
-from .agent import Agent, AgentConfig, CompositeToolSource, RunResult, Session, ToolCallRecord
+from .agent import (
+    Agent,
+    AgentConfig,
+    AgentEvent,
+    CompositeToolSource,
+    RunResult,
+    Session,
+    TextEmitted,
+    ToolCallFinished,
+    ToolCallProposed,
+    ToolCallRecord,
+)
 from .central import DECISION_META, CentralService
 from .guard import Guard, GuardVerdict, PolicyGuard, ToolCallContext, ToolResult, VisibilityCheck
 from .messages import (
@@ -36,6 +47,7 @@ __all__ = [
     "SKILL_TOOL_NAME",
     "Agent",
     "AgentConfig",
+    "AgentEvent",
     "AssistantMessage",
     "CentralService",
     "ChatRequest",
@@ -61,8 +73,11 @@ __all__ = [
     "SkillToolSource",
     "SystemMessage",
     "TextDelta",
+    "TextEmitted",
     "ToolCall",
     "ToolCallContext",
+    "ToolCallFinished",
+    "ToolCallProposed",
     "ToolCallRecord",
     "ToolDefinition",
     "ToolMessage",

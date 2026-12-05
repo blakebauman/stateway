@@ -1,0 +1,384 @@
+{
+  "$defs": {
+    "DecisionSummary": {
+      "additionalProperties": false,
+      "properties": {
+        "decision_id": {
+          "title": "Decision Id",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": [
+            "allow",
+            "deny",
+            "escalate"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "policy_ids": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Policy Ids",
+          "type": "array"
+        },
+        "reason_code": {
+          "title": "Reason Code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision_id",
+        "outcome",
+        "reason_code",
+        "message"
+      ],
+      "title": "DecisionSummary",
+      "type": "object"
+    },
+    "EndReason": {
+      "enum": [
+        "completed",
+        "max_turns",
+        "error",
+        "cancelled",
+        "timeout"
+      ],
+      "type": "string"
+    },
+    "JsonValue": {},
+    "RunEnded": {
+      "additionalProperties": false,
+      "properties": {
+        "end_reason": {
+          "$ref": "#/$defs/EndReason"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "input_tokens": {
+          "minimum": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "minimum": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        },
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": "stateway.run.v1",
+          "default": "stateway.run.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "turns": {
+          "minimum": 0,
+          "title": "Turns",
+          "type": "integer"
+        },
+        "type": {
+          "const": "run_ended",
+          "default": "run_ended",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "sequence",
+        "end_reason",
+        "turns",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "title": "RunEnded",
+      "type": "object"
+    },
+    "RunStarted": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "title": "Agent Id",
+          "type": "string"
+        },
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": "stateway.run.v1",
+          "default": "stateway.run.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "type": {
+          "const": "run_started",
+          "default": "run_started",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "sequence",
+        "agent_id",
+        "intent"
+      ],
+      "title": "RunStarted",
+      "type": "object"
+    },
+    "TextEmitted": {
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": "stateway.run.v1",
+          "default": "stateway.run.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "text",
+          "default": "text",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "sequence",
+        "turn",
+        "text"
+      ],
+      "title": "TextEmitted",
+      "type": "object"
+    },
+    "ToolCallFinished": {
+      "additionalProperties": false,
+      "properties": {
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "decision": {
+          "$ref": "#/$defs/DecisionSummary"
+        },
+        "executed": {
+          "title": "Executed",
+          "type": "boolean"
+        },
+        "is_error": {
+          "title": "Is Error",
+          "type": "boolean"
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Result"
+        },
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": "stateway.run.v1",
+          "default": "stateway.run.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool_call",
+          "default": "tool_call",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "sequence",
+        "turn",
+        "call_id",
+        "tool",
+        "decision",
+        "executed",
+        "is_error"
+      ],
+      "title": "ToolCallFinished",
+      "type": "object"
+    },
+    "ToolCallProposed": {
+      "additionalProperties": false,
+      "description": "The model asked for a tool call; the decision is still to come. A call that needs an\napproval stays in this state until someone decides it.",
+      "properties": {
+        "arguments": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arguments"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "run_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "schema": {
+          "const": "stateway.run.v1",
+          "default": "stateway.run.v1",
+          "title": "Schema",
+          "type": "string"
+        },
+        "sequence": {
+          "minimum": 1,
+          "title": "Sequence",
+          "type": "integer"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "turn": {
+          "minimum": 1,
+          "title": "Turn",
+          "type": "integer"
+        },
+        "type": {
+          "const": "tool_call_proposed",
+          "default": "tool_call_proposed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "sequence",
+        "turn",
+        "call_id",
+        "tool"
+      ],
+      "title": "ToolCallProposed",
+      "type": "object"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "run_ended": "#/$defs/RunEnded",
+      "run_started": "#/$defs/RunStarted",
+      "text": "#/$defs/TextEmitted",
+      "tool_call": "#/$defs/ToolCallFinished",
+      "tool_call_proposed": "#/$defs/ToolCallProposed"
+    },
+    "propertyName": "type"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/RunStarted"
+    },
+    {
+      "$ref": "#/$defs/TextEmitted"
+    },
+    {
+      "$ref": "#/$defs/ToolCallProposed"
+    },
+    {
+      "$ref": "#/$defs/ToolCallFinished"
+    },
+    {
+      "$ref": "#/$defs/RunEnded"
+    }
+  ],
+  "title": "stateway.run.v1"
+}

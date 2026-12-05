@@ -1,0 +1,271 @@
+{
+  "$defs": {
+    "AgentIntentRules": {
+      "additionalProperties": false,
+      "description": "Rules for choosing one agent's session intent from a request (ADR-0006).",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/IntentRule"
+          },
+          "minItems": 1,
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "rules"
+      ],
+      "title": "AgentIntentRules",
+      "type": "object"
+    },
+    "DevConfig": {
+      "additionalProperties": false,
+      "description": "Local addresses for ``stateway dev`` and ``stateway build``. Never used by a deployment.",
+      "properties": {
+        "models": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DevModel"
+          },
+          "title": "Models",
+          "type": "object"
+        },
+        "port": {
+          "default": 8080,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "servers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Servers",
+          "type": "object"
+        }
+      },
+      "title": "DevConfig",
+      "type": "object"
+    },
+    "DevModel": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_plain_http": {
+          "default": false,
+          "title": "Allow Plain Http",
+          "type": "boolean"
+        },
+        "api_key_env": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key Env"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_url"
+      ],
+      "title": "DevModel",
+      "type": "object"
+    },
+    "IntentRule": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "patterns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "intent",
+        "patterns"
+      ],
+      "title": "IntentRule",
+      "type": "object"
+    },
+    "ServerSpec": {
+      "additionalProperties": false,
+      "description": "An upstream MCP server, by name. Its address belongs to the deployment.",
+      "properties": {
+        "owner": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "owner",
+        "tools"
+      ],
+      "title": "ServerSpec",
+      "type": "object"
+    },
+    "SkillPromotion": {
+      "additionalProperties": false,
+      "description": "How one skill enters the bundle. The promotion gate still decides: a tier above\n``domain`` needs eval evidence for the skill's exact digest.",
+      "properties": {
+        "approved_by": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Approved By",
+          "type": "array"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "format": "path",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Evidence"
+        },
+        "promoted_at": {
+          "format": "date-time",
+          "title": "Promoted At",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/Tier",
+          "default": "domain"
+        }
+      },
+      "required": [
+        "approved_by",
+        "promoted_at"
+      ],
+      "title": "SkillPromotion",
+      "type": "object"
+    },
+    "Tier": {
+      "enum": [
+        "domain",
+        "core",
+        "always_on"
+      ],
+      "type": "string"
+    },
+    "_Name": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "dev": {
+      "$ref": "#/$defs/DevConfig",
+      "default": {
+        "models": {},
+        "port": 8080,
+        "servers": {}
+      }
+    },
+    "format": {
+      "const": "stateway.app.v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "intent_rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AgentIntentRules"
+      },
+      "title": "Intent Rules",
+      "type": "array"
+    },
+    "name": {
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "title": "Name",
+      "type": "string"
+    },
+    "registry": {
+      "default": "registry.toml",
+      "format": "path",
+      "title": "Registry",
+      "type": "string"
+    },
+    "servers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ServerSpec"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_Name"
+      },
+      "title": "Servers",
+      "type": "object"
+    },
+    "skills": {
+      "additionalProperties": {
+        "$ref": "#/$defs/SkillPromotion"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_Name"
+      },
+      "title": "Skills",
+      "type": "object"
+    },
+    "skills_dir": {
+      "anyOf": [
+        {
+          "format": "path",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skills Dir"
+    },
+    "version": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format",
+    "name",
+    "version"
+  ],
+  "title": "AppManifest",
+  "type": "object"
+}

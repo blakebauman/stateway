@@ -1,0 +1,32 @@
+# The governed docs example as an app. `stateway check` validates it, and `stateway build`
+# turns it into a pinned release directory for `stateway serve`.
+format = "stateway.app.v1"
+name = "governed-docs"
+version = "2026.11.30"
+registry = "registry.toml"
+skills_dir = "skills"
+
+[skills.answer-from-docs]
+tier = "domain"
+approved_by = ["docs-lead"]
+promoted_at = 2026-11-30T00:00:00Z
+
+[skills.update-docs]
+tier = "domain"
+approved_by = ["docs-lead"]
+promoted_at = 2026-11-30T00:00:00Z
+
+# The docs server also offers delete_doc. It isn't listed, so it stays disabled.
+[servers.docs]
+owner = "docs-team"
+tools = ["list_docs", "read_doc", "write_doc"]
+
+[[intent_rules]]
+agent = "docs-assistant"
+rules = [
+  { intent = "answer_question", patterns = ['\b(how|what|why|where)\b', '\?'] },
+  { intent = "update_docs", patterns = ['\b(fix|update|edit|change)\b'] },
+]
+
+[dev.servers]
+docs = "http://127.0.0.1:8081/mcp"

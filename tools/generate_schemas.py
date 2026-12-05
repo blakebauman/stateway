@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from stateway_gateway import CatalogFile
 from stateway_harness import Recording
 from stateway_policy import DecisionAnchor, DecisionRecord, PolicyBundle, RegistrySnapshot
+from stateway_runtime import run_event_adapter
+from stateway_service import AppManifest, Release, ToolLock
 from stateway_skills import BundleManifest, BundleSignature
 from stateway_telemetry import trace_event_adapter
 
@@ -51,6 +53,13 @@ def schemas() -> dict[Path, dict[str, object]]:
         ROOT / "packages/harness/docs/recording.schema.json": _model(
             Recording, "stateway.recording.v1"
         ),
+        ROOT / "packages/service/docs/app.schema.json": _model(AppManifest, "stateway.app.v1"),
+        ROOT / "packages/service/docs/lock.schema.json": _model(ToolLock, "stateway.lock.v1"),
+        ROOT / "packages/service/docs/release.schema.json": _model(Release, "stateway.release.v1"),
+        ROOT / "packages/runtime/docs/run-event.schema.json": {
+            "title": "stateway.run.v1",
+            **run_event_adapter.json_schema(by_alias=True),
+        },
     }
 
 

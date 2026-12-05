@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Central stateway service: MCP gateway proxy and decision API.
+# Central stateway service: MCP gateway proxy, decision API and, when configured, hosted runs.
 # Build: docker build -t stateway-service .
 # Run:   docker run -p 8080:8080 -v ./config:/etc/stateway:ro -v stateway-data:/var/lib/stateway \
 #          -e STATEWAY_SERVICE_TOKEN_HASHES=... stateway-service
@@ -11,7 +11,7 @@ COPY --from=uv /uv /bin/uv
 WORKDIR /src
 COPY . .
 RUN for package in stateway-telemetry stateway-policy stateway-skills stateway-gateway \
-        stateway-service; do \
+        stateway-harness stateway-runtime stateway-service; do \
         uv build --wheel --package "$package" --out-dir /dist || exit 1; \
     done \
     && uv export --locked --no-dev --no-emit-workspace --no-editable --package stateway-service \

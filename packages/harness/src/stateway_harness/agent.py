@@ -3,7 +3,7 @@
 import json
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -22,9 +22,12 @@ from stateway_telemetry import (
 
 from .guard import Guard, GuardVerdict, ToolCallContext, ToolResult
 from .messages import (
+    AssistantMessage,
     ChatRequest,
     Message,
+    ResponseEnd,
     SystemMessage,
+    TextDelta,
     ToolCall,
     ToolDefinition,
     ToolMessage,
@@ -32,10 +35,21 @@ from .messages import (
     UserMessage,
 )
 from .prompting import system_prompt
-from .providers import ModelProvider, ProviderError, complete
+from .providers import ModelProvider, ProviderError
 from .tools import SKILL_TOOL_NAME, PolicyInputType, ToolSource
 
-__all__ = ["Agent", "AgentConfig", "CompositeToolSource", "RunResult", "Session", "ToolCallRecord"]
+__all__ = [
+    "Agent",
+    "AgentConfig",
+    "AgentEvent",
+    "CompositeToolSource",
+    "RunResult",
+    "Session",
+    "TextEmitted",
+    "ToolCallFinished",
+    "ToolCallProposed",
+    "ToolCallRecord",
+]
 
 
 class AgentConfig(BaseModel):
@@ -71,6 +85,37 @@ class ToolCallRecord:
     verdict: GuardVerdict
     executed: bool
     is_error: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TextEmitted:
+    """Model text as it streams."""
+
+    turn: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallProposed:
+    """The model asked for a tool call. No decision has been made yet."""
+
+    turn: int
+    call: ToolCall
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallFinished:
+    """A tool call was decided and, if allowed, run. ``content`` is what the model receives."""
+
+    record: ToolCallRecord
+    call: ToolCall
+    content: str
+
+
+type AgentEvent = TextEmitted | ToolCallProposed | ToolCallFinished
+"""What a run reports to its observer while it runs. Events carry prompts' answers and tool
+content, so an observer must treat them like the conversation itself: they never belong in a
+trace or a decision record."""
 
 
 @dataclass(slots=True)
@@ -172,11 +217,26 @@ class Agent:
         self._telemetry = telemetry
         self._skills = skills
 
-    async def run(self, prompt: str, session: Session) -> RunResult:
+    async def run(
+        self,
+        prompt: str,
+        session: Session,
+        *,
+        history: Sequence[UserMessage | AssistantMessage] = (),
+        observer: Callable[[AgentEvent], None] | None = None,
+    ) -> RunResult:
+        """Run one session. ``history`` is earlier user and assistant text from the same
+        conversation, held by the caller. ``observer`` is called with each event as it
+        happens; if it raises, the run stops with that exception."""
         config = self._config
+        if any(isinstance(turn, AssistantMessage) and turn.tool_calls for turn in history):
+            # A tool call without its result isn't a conversation a provider accepts, and a
+            # caller must not be able to put tool activity into the model's context.
+            raise ValueError("History may hold only user and assistant text")
         summaries = self._skills.summaries(config.skills) if self._skills is not None else []
         messages: list[Message] = [
             SystemMessage(content=system_prompt(config.persona, session.intent, summaries)),
+            *history,
             UserMessage(content=prompt),
         ]
         result = RunResult(
@@ -206,11 +266,12 @@ class Agent:
             definitions = self._tools.definitions(config.agent_id)
             started = time.monotonic()
             try:
-                response = await complete(
-                    self._provider,
+                response = await self._complete(
                     ChatRequest(
                         model=config.model, messages=tuple(messages), tools=tuple(definitions)
                     ),
+                    turn,
+                    observer,
                 )
             except ProviderError as error:
                 result.end_reason, result.error = "error", str(error)
@@ -234,9 +295,19 @@ class Agent:
                 break
             by_name = {definition.name: definition for definition in definitions}
             for call in response.message.tool_calls:
+                if observer is not None:
+                    observer(ToolCallProposed(turn=turn, call=call))
                 active_skill = await self._tool_call(
                     call, by_name, session, turn, active_skill, messages, result
                 )
+                if observer is not None:
+                    observer(
+                        ToolCallFinished(
+                            record=result.tool_calls[-1],
+                            call=call,
+                            content=messages[-1].content,
+                        )
+                    )
         self._telemetry.emit(
             RunEnded(
                 **common,
@@ -248,6 +319,22 @@ class Agent:
         )
         result.messages = messages
         return result
+
+    async def _complete(
+        self,
+        request: ChatRequest,
+        turn: int,
+        observer: Callable[[AgentEvent], None] | None,
+    ) -> ResponseEnd:
+        final: ResponseEnd | None = None
+        async for event in self._provider.stream(request):
+            if isinstance(event, ResponseEnd):
+                final = event
+            elif isinstance(event, TextDelta) and observer is not None and event.text:
+                observer(TextEmitted(turn=turn, text=event.text))
+        if final is None:
+            raise ProviderError("The model stream ended without a final response")
+        return final
 
     async def _tool_call(
         self,

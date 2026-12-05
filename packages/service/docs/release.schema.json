@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "AgentIntentRules": {
+      "additionalProperties": false,
+      "description": "Rules for choosing one agent's session intent from a request (ADR-0006).",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/IntentRule"
+          },
+          "minItems": 1,
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "rules"
+      ],
+      "title": "AgentIntentRules",
+      "type": "object"
+    },
+    "Artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "path": {
+          "pattern": "^[A-Za-z0-9._-]+$",
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "digest"
+      ],
+      "title": "Artifact",
+      "type": "object"
+    },
+    "IntentRule": {
+      "additionalProperties": false,
+      "properties": {
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "patterns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Patterns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "intent",
+        "patterns"
+      ],
+      "title": "IntentRule",
+      "type": "object"
+    },
+    "_Name": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "allowlists": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_Name"
+      },
+      "title": "Allowlists",
+      "type": "object"
+    },
+    "app": {
+      "title": "App",
+      "type": "string"
+    },
+    "catalog": {
+      "$ref": "#/$defs/Artifact"
+    },
+    "format": {
+      "const": "stateway.release.v1",
+      "default": "stateway.release.v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "intent_rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/AgentIntentRules"
+      },
+      "title": "Intent Rules",
+      "type": "array"
+    },
+    "policy_bundle": {
+      "$ref": "#/$defs/Artifact"
+    },
+    "skills": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Artifact"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "app",
+    "version",
+    "policy_bundle",
+    "catalog"
+  ],
+  "title": "Release",
+  "type": "object"
+}

@@ -47,6 +47,7 @@ The output directory contains:
 | Package | Role |
 |---|---|
 | [stateway-harness](packages/harness/README.md) | Agent loop, model provider protocol (OpenAI-compatible and recorded), progressive skill loading, guard hooks |
+| [stateway-runtime](packages/runtime/README.md) | Hosted runs: run lifecycle, limits and the `stateway.run.v1` event stream |
 | [stateway-policy](packages/policy/README.md) | Policy registry, Cedar decision point, audit log, approvals, shadow mode and replay |
 | [stateway-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
 | [stateway-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
@@ -61,6 +62,9 @@ MCP proxy (`/mcp`) and a decision API (`/v1/decisions`) for many agents. The age
 always taken from a verified identity, either a signed token from an identity-aware proxy
 or hashed static tokens for local use, and never from the request. See
 [packages/service/README.md](packages/service/README.md).
+
+An app is described by a `stateway.toml` manifest; `stateway check` validates it and
+`stateway build` turns it into a pinned release directory that the service loads by digest.
 
 The architecture, its decisions and the source audit are in
 [docs/architecture](docs/architecture/02-reference-architecture.md).

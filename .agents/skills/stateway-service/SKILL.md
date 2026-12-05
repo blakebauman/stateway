@@ -27,6 +27,38 @@ Each deployment serves exactly one tenant. `tenant_id` is fixed in configuration
 tokens to the tenant, and shipped segments go under `<prefix>/<tenant_id>`. Requests can never
 choose a tenant.
 
+`ToolCalls` in `calls.py` is the one path a tool call takes inside the service: visibility,
+argument validation, declared policy inputs, one `Enforcer.enforce`, the tool or skill, then
+the trace event. The `/mcp` handler builds a `CallContext` from the verified request and calls
+it; anything else that runs a tool for an agent must call it too, never the gateway directly.
+
+Apps (ADR-0010): `manifest.py` holds the `stateway.toml`, `stateway.lock` and `release.json`
+models, and `release.py` holds `check_app` (no network) and `build_release`. A build fails if
+an enabled tool is missing or its description differs from the lock, and it must stay
+reproducible: nothing time- or machine-dependent may enter an artifact. `_expand_release` in
+`config.py` turns `release` and `release_digest` into the bundle, catalog, skills and
+allowlist settings before validation, so a reload picks up a new release like any other
+change. Format changes follow [stateway-formats](../stateway-formats/SKILL.md). Run
+`packages/service/tests/test_release.py` and
+`tests/test_example.py::test_the_example_app_builds_against_its_committed_tool_lock`; if the
+example docs server's tool descriptions change, rebuild `examples/governed_docs/stateway.lock`
+with `--update-lock`.
+
+`dev.py` holds `stateway init` and `stateway dev`. `prepare_dev` rebuilds only the `release`
+folder under its state directory and keeps the tokens and data; the generated `service.toml`
+uses static tokens, so nothing in it may be reused for a deployment.
+
+Hosted runs (`runs.py`, ADR-0009) are off unless `[runs]` is configured. A run caller is a
+third kind of principal: a verified subject in `[callers]`, never also an agent, allowed only
+on `/v1/runs`. `start_run` in `app.py` takes the agent from the caller's grant, the user from
+the verified token (`_RunCaller.user`), and binds one intent for the run. `build_agent` gives
+the harness `Agent` a tool source and guard that both defer to `ToolCalls` with
+`trace=False`, because the agent traces the call itself; never give a hosted run another tool
+source. Run content lives only in `stateway_runtime.RunManager`; don't log it or add it to a
+trace or record. `_policy_state` refuses a caller whose agent is unregistered or whose model
+has no `[models]` entry, at startup and on reload. Run the hosted-run tests in
+`packages/service/tests/test_service.py` and `packages/runtime/tests`.
+
 `_BodyLimit` in `app.py` is the outermost middleware and caps every request body, `/mcp`
 included, at `max_request_bytes`. It signals an oversized streamed body with a
 `BaseException`, so handlers that catch `Exception` (the MCP transport does) can't turn it
@@ -56,7 +88,7 @@ assigned skills, decided by the `agent:<id>/skills` policy like any call, and re
 discovery status without gating on them, because shipping fails open and an unverified
 server's tools are already hidden.
 
-`build_app` limits each agent to `max_calls_per_agent` calls in flight (`call_slot`); a call
+`ToolCalls` limits each agent to `max_calls_per_agent` calls in flight (`slot`); a call
 over the limit is denied through `hidden` as `too_many_calls`, so it is still recorded.
 `decide_approval` refuses (`403 self_approval`) when the approver's verified subject or name
 is the request's `on_behalf_of` user. Decided approval rows lose their arguments and are
@@ -67,7 +99,8 @@ every shipper and compacts shipped records. The optional replica is off unless
 `STATEWAY_DECISION_LOG_REPLICA` is set, and needs a `[shipping]` section. `store_from_url` in
 `storage.py` chooses file or S3-compatible storage.
 
-The `Dockerfile` builds wheels for telemetry, policy, gateway and service, installs locked
+The `Dockerfile` builds wheels for telemetry, policy, skills, gateway, harness, runtime and
+service, installs locked
 requirements with `--require-hashes`, and runs as the unprivileged `stateway` user; CI checks
 the user. Keep base images pinned by digest.
 
