@@ -57,6 +57,8 @@ the check, and a rebuild. Only `_dev` in `cli.py` constructs `Authoring`; never 
 `ServiceConfig` or `dependencies`, because a deployment must have no route that edits an app.
 It writes only the manifest, the registry and `SKILL.md` files inside the app directory,
 refuses links and paths that leave it, and never writes the tool lock directly.
+`Authoring.replay` compiles the registry on disk and replays the local log against it; it
+must stay read-only and never touch `deps.enforcer.pdp`.
 `offered_tools` in `release.py` compares what the servers offer with the manifest and the
 lock for the Tools page; it reads only, and approval stays a build with `update_lock`.
 `rebuild_dev` in `dev.py` builds into a staging directory first, so a failed build leaves the
