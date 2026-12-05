@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from 'vitest';
+import { pendingApprovals, verdict } from '../app/lib/approvals.ts';
+import { decisionsPage, decisionsPath, release } from '../app/lib/audit.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
+import { problem, Service } from '../app/lib/service.ts';
 import { tokenFromFragment } from '../app/lib/session.ts';
 import { applyEvent, type Entry, history } from '../app/lib/transcript.ts';
 
@@ -131,4 +134,75 @@ test('the token is read from the link fragment', () => {
   expect(tokenFromFragment('#token=abc.def')).toBe('abc.def');
   expect(tokenFromFragment('')).toBeUndefined();
   expect(tokenFromFragment('#token=')).toBeUndefined();
+});
+
+test('service calls carry the token and read the reply as JSON', async () => {
+  const seen: { url: string; method: string | undefined; headers: unknown; body: unknown }[] = [];
+  const service = new Service({
+    token: 'secret',
+    fetch: async (input, init) => {
+      seen.push({
+        url: String(input),
+        method: init?.method,
+        headers: init?.headers,
+        body: init?.body,
+      });
+      return seen.length === 1 ? Response.json({ pending: [] }) : new Response('', { status: 502 });
+    },
+  });
+  expect(await service.get('/v1/approvals')).toEqual({ status: 200, body: { pending: [] } });
+  expect(await service.post('/v1/approvals/d1', { approved: true, reason: 'ok' })).toEqual({
+    status: 502,
+    body: {},
+  });
+  expect(seen).toEqual([
+    {
+      url: '/v1/approvals',
+      method: undefined,
+      headers: { authorization: 'Bearer secret' },
+      body: undefined,
+    },
+    {
+      url: '/v1/approvals/d1',
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer secret' },
+      body: '{"approved":true,"reason":"ok"}',
+    },
+  ]);
+});
+
+test('a page of decisions keeps well-formed records and where to continue', () => {
+  const item = {
+    sequence: 4,
+    ts: '2026-12-05T10:00:00Z',
+    request: { tool: 'read_doc' },
+    decision: { decision_id: 'd4' },
+  };
+  expect(
+    decisionsPage({ status: 200, body: { decisions: [item, { sequence: 'x' }], before: 4 } }),
+  ).toEqual({ decisions: [item], before: 4 });
+  expect(decisionsPage({ status: 200, body: { decisions: [], before: null } })).toEqual({
+    decisions: [],
+    before: null,
+  });
+  expect(decisionsPage({ status: 403, body: { error: 'forbidden' } })).toBeUndefined();
+  expect(decisionsPath(50, null)).toBe('/v1/audit/decisions?limit=50');
+  expect(decisionsPath(50, 12)).toBe('/v1/audit/decisions?limit=50&before=12');
+  expect(release({ status: 200, body: { agents: [] } })).toBeUndefined();
+});
+
+test('refusals say which role a page needs', () => {
+  expect(problem({ status: 403, body: { error: 'forbidden' } }, 'viewer')).toContain('viewer role');
+  expect(problem({ status: 503, body: { error: 'audit_unavailable' } }, 'viewer')).toBe(
+    'The service answered audit_unavailable.',
+  );
+});
+
+test('deciding an approval reads the reply by status and error code', () => {
+  const pending = { decision_id: 'd1', tool: 'write_doc' };
+  expect(pendingApprovals({ status: 200, body: { pending: [pending, {}] } })).toEqual([pending]);
+  expect(pendingApprovals({ status: 404, body: {} })).toBeUndefined();
+  expect(verdict({ status: 200, body: {} })).toEqual({ kind: 'decided' });
+  expect(verdict({ status: 409, body: { error: 'not_pending' } })).toEqual({ kind: 'gone' });
+  expect(verdict({ status: 403, body: { error: 'self_approval' } }).kind).toBe('refused');
 });

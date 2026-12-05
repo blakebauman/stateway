@@ -54,6 +54,7 @@ from stateway_policy import (
     Revocations,
     RuleDecider,
     SegmentShipper,
+    recent_decisions,
     select_intent,
 )
 from stateway_runtime import RunLimitExceeded, RunNotFound
@@ -83,6 +84,9 @@ _INTENT_KEY = "stateway_intent"
 _CALLER_KEY = "stateway_caller"
 _APPROVER_PATHS = ("/v1/approvals",)
 _RUN_PATH = "/v1/runs"
+_AUDIT_PATH = "/v1/audit"
+_VIEWER_KEY = "stateway_viewer"
+_MAX_DECISIONS = 200
 DECISION_META = "stateway_decision"
 """The ``_meta`` key under which ``/mcp`` results carry the decision that governed the call."""
 
@@ -114,16 +118,18 @@ class PolicyState:
     approvers: Mapping[str, str] | None = None
     callers: Mapping[str, CallerGrant] | None = None
     intent_rules: Mapping[str, Sequence[IntentRule]] | None = None
+    viewers: frozenset[str] | None = None
 
 
 @dataclass(slots=True)
 class _Principals:
-    """Who may call: agent identities, approvers and run callers. The middleware reads it per
-    request, so a reload that swaps it applies to the next request."""
+    """Who may call: agent identities, approvers, run callers and viewers. The middleware
+    reads it per request, so a reload that swaps it applies to the next request."""
 
     identities: IdentityMap
     approvers: Mapping[str, str]
     callers: Mapping[str, CallerGrant]
+    viewers: frozenset[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +193,8 @@ class ServiceDependencies:
     """Confidence needed to bind or refuse an intent. None uses the defaults."""
     workbench: Workbench | None = None
     """The workbench's static files. None leaves ``/workbench`` answering 404."""
+    viewers: frozenset[str] = frozenset()
+    """Verified subjects allowed to read the audit routes: decisions and what is loaded."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -201,7 +209,7 @@ class _Identity:
 
     A verified subject is never both an agent and an approver, or both an agent and a run
     caller (configuration enforces this). Approvers may only use the approval routes, run
-    callers only the run routes, and agents neither.
+    callers only the run routes, viewers only the audit routes, and agents none of them.
     """
 
     def __init__(
@@ -240,17 +248,32 @@ class _Identity:
             else None
         )
         grant = principals.callers.get(caller.subject) if caller is not None else None
-        if agent is None and approver is None and grant is None:
+        # Like an approver, a viewer is the person themselves, never a token acting for them.
+        viewer = (
+            caller is not None
+            and caller.on_behalf_of is None
+            and caller.subject in principals.viewers
+        )
+        if agent is None and approver is None and grant is None and not viewer:
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
             return
         path: str = scope["path"]
         wants_approvals = path.startswith(_APPROVER_PATHS)
         wants_runs = path == _RUN_PATH or path.startswith(_RUN_PATH + "/")
-        needed = approver if wants_approvals else grant if wants_runs else agent
+        wants_audit = path == _AUDIT_PATH or path.startswith(_AUDIT_PATH + "/")
+        needed: object = (
+            approver
+            if wants_approvals
+            else grant
+            if wants_runs
+            else (viewer or None)
+            if wants_audit
+            else agent
+        )
         if needed is None:
             await JSONResponse({"error": "forbidden"}, status_code=403)(scope, receive, send)
             return
-        on_agent_route = not wants_approvals and not wants_runs
+        on_agent_route = not wants_approvals and not wants_runs and not wants_audit
         if on_agent_route and self._require_bound_intent and caller and not caller.intent:
             # An agent token must bind the intent; otherwise it could choose one per call.
             await JSONResponse({"error": "unauthenticated"}, status_code=401)(scope, receive, send)
@@ -270,6 +293,7 @@ class _Identity:
             else None
         )
         state[_INTENT_KEY] = caller.intent if caller is not None else None
+        state[_VIEWER_KEY] = viewer
         await self._app(scope, receive, send)
 
 
@@ -381,7 +405,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         connections={},
         call_timeout_seconds=deps.tool_timeout_seconds,
     )
-    principals = _Principals(deps.identities, dict(deps.approvers or {}), dict(deps.callers or {}))
+    principals = _Principals(
+        deps.identities, dict(deps.approvers or {}), dict(deps.callers or {}), deps.viewers
+    )
     calls = ToolCalls(
         gateway,
         deps.enforcer,
@@ -561,6 +587,76 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             return JSONResponse({"error": "not_pending"}, status_code=409)
         return JSONResponse(
             {"decision_id": decision_id, "status": "approved" if body.approved else "denied"}
+        )
+
+    async def audit_decisions(request: Request) -> Response:
+        if getattr(request.state, _VIEWER_KEY, False) is not True:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        query = request.query_params
+        try:
+            limit = int(query.get("limit", "50"))
+            before = int(query["before"]) if "before" in query else None
+        except ValueError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        if not 1 <= limit <= _MAX_DECISIONS or (before is not None and before < 0):
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        try:
+            records = await asyncio.to_thread(
+                recent_decisions, deps.enforcer.log.path, limit=limit, before=before
+            )
+        except OSError, ValueError:
+            return JSONResponse({"error": "audit_unavailable"}, status_code=503)
+        oldest = records[-1].sequence if records else 0
+        return JSONResponse(
+            {
+                "decisions": [record.model_dump(mode="json", by_alias=True) for record in records],
+                # Where to continue for older records. None once the local log has no more;
+                # shipped records that were compacted away are in the shipping destination.
+                "before": oldest if len(records) == limit and oldest > 0 else None,
+            }
+        )
+
+    async def audit_release(request: Request) -> Response:
+        if getattr(request.state, _VIEWER_KEY, False) is not True:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        bundle = deps.enforcer.pdp.bundle
+        revoked = deps.enforcer.revocations
+        skills = calls.skills
+        return JSONResponse(
+            {
+                "tenant_id": deps.tenant_id,
+                "policy_bundle": {"version": bundle.version, "digest": bundle.digest},
+                "skills": {"digest": skills.digest} if skills is not None else None,
+                "agents": [
+                    {
+                        "agent_id": agent.agent_id,
+                        "version": agent.version,
+                        "owner": agent.owner,
+                        "risk_tier": agent.risk_tier,
+                        "model": agent.model,
+                        "skills": list(agent.skills),
+                        "intents": [
+                            {
+                                "name": intent.name,
+                                "description": intent.description,
+                                "actions": list(intent.actions),
+                            }
+                            for intent in agent.intents
+                        ],
+                        "revoked": agent.agent_id in revoked.agents,
+                    }
+                    for agent in bundle.registry.agents
+                ],
+                "tools": [
+                    {
+                        "name": entry.name,
+                        "server": entry.server,
+                        "usable": entry.usable,
+                        "revoked": entry.name in revoked.tools,
+                    }
+                    for entry in gateway.catalog.entries()
+                ],
+            }
         )
 
     def _run_caller(request: Request) -> _RunCaller | None:
@@ -760,6 +856,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 principals.approvers = dict(state.approvers)
             if state.callers is not None:
                 principals.callers = dict(state.callers)
+            if state.viewers is not None:
+                principals.viewers = state.viewers
             if state.intent_rules is not None:
                 intent_rules.clear()
                 intent_rules.update(state.intent_rules)
@@ -855,6 +953,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/decisions", decisions, methods=["POST"]),
             Route("/v1/approvals", list_approvals, methods=["GET"]),
             Route("/v1/approvals/{decision_id}", decide_approval, methods=["POST"]),
+            Route("/v1/audit/decisions", audit_decisions, methods=["GET"]),
+            Route("/v1/audit/release", audit_release, methods=["GET"]),
             Route("/v1/runs", start_run, methods=["POST"]),
             Route("/v1/runs/{run_id}", run_status, methods=["GET"]),
             Route("/v1/runs/{run_id}/events", run_events, methods=["GET"]),

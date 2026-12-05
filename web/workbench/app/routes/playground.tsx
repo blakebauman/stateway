@@ -51,6 +51,7 @@ const REFUSALS: Record<string, string> = {
   intent_mismatch: 'Your token is bound to a different intent.',
   model_not_configured: "The service has no endpoint for this agent's model.",
   http_401: 'The service did not accept your identity. Open the link from `stateway dev` again.',
+  forbidden: 'Your access does not include starting runs. It needs a caller grant.',
   http_404: 'Hosted runs are not turned on for this service.',
 };
 

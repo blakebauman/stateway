@@ -24,6 +24,7 @@ from stateway_policy import (
     compile_bundle,
     cross_verify,
     read_decisions,
+    recent_decisions,
     verify_decision_log,
     verify_segments,
 )
@@ -223,3 +224,28 @@ def test_one_writer_per_log_across_processes(tmp_path: Path) -> None:
     reopened = DecisionLog(path)
     append(reopened, 1)
     assert verify_decision_log(path) == 2
+
+
+def test_recent_decisions_reads_newest_first_and_pages_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "decisions.jsonl"
+    assert recent_decisions(path, limit=5) == []
+    # A small block, so records span several reads and straddle their edges.
+    monkeypatch.setattr("stateway_policy.decision_log._READ_BLOCK", 100)
+    log = DecisionLog(path)
+    append(log, 7)
+    newest = recent_decisions(path, limit=3)
+    assert [record.sequence for record in newest] == [6, 5, 4]
+    older = recent_decisions(path, limit=10, before=4)
+    assert [record.sequence for record in older] == [3, 2, 1, 0]
+    assert recent_decisions(path, limit=0) == []
+
+    log.compact(through_sequence=2)
+    assert [record.sequence for record in recent_decisions(path, limit=10)] == [6, 5, 4, 3]
+
+    # A line still being written is not a record yet.
+    with path.open("ab") as stream:
+        stream.write(b'{"schema": "stateway.decision.v1", "sequ')
+    assert [record.sequence for record in recent_decisions(path, limit=2)] == [6, 5]
+    log.close()

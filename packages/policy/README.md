@@ -74,6 +74,9 @@ print(decision.explain())
 - **One writer:** `DecisionLog` holds an exclusive lock on `<log>.lock` until `close()` (or
   the end of a `with` block). A second writer, in this process or another, raises
   `DecisionLogError` instead of forking the chain.
+- **Reading:** `read_decisions(path)` yields every record in order, and
+  `recent_decisions(path, limit=...)` reads the newest from the end of the file. Neither
+  takes the writer's lock, so both work on a live log.
 - **Shadow and replay:** decide with a second `PolicyDecisionPoint(mode="shadow")`, or
   `replay(read_decisions(path), candidate)` to see which recorded decisions would change.
 

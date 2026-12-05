@@ -320,6 +320,7 @@ allow_plain_http = true
     assert service.runs is not None and set(service.runs.providers) == {"m"}
     assert service.callers == {"dev": CallerGrant(frozenset({"docs"}), tool_content=True)}
     assert service.approvers == {"dev-approver": "Local approver"}
+    assert service.viewers == {"dev"}
     assert set(service.intent_rules or {}) == {"docs"}
     assert service.upstreams == {"docs": "http://127.0.0.1:9000/mcp"}
     assert await service.verifier.verify({"authorization": f"Bearer {token}"}) == Caller("dev")
