@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import signal
+import tempfile
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -42,13 +43,16 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from stateway_evals import EvalCase
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
-from stateway_harness import Session
+from stateway_harness import RunResult, Session, Usage
 from stateway_policy import (
     ApprovalConflict,
     ApprovalQueue,
+    DecisionLog,
     DecisionLogError,
     DecisionRequest,
+    DenyAllApprover,
     Enforcer,
     IntentBands,
     IntentRule,
@@ -71,6 +75,7 @@ from stateway_telemetry import (
 
 from .authoring import Authoring, AuthoringError
 from .calls import CallContext, ToolCalls
+from .evaluation import Evaluations
 from .identity import IdentityMap, IdentityVerifier
 from .release import BuildError
 from .runs import CallerGrant, HostedRuns, RunRequest, build_agent, sse, status_body
@@ -102,6 +107,8 @@ _VIEWER_KEY = "stateway_viewer"
 _MAX_DECISIONS = 200
 _MAX_RUNS = 200
 _REPLAY_RECORDS = 5000
+_EVAL_RUN_SECONDS = 300
+"""Longest one eval run may take before its case fails."""
 """How many of the newest local decision records a replay under ``stateway dev`` re-decides."""
 _TRACE_WINDOW_BYTES = 4 * 1024 * 1024
 """How much of the end of the trace log the audit routes read for one request."""
@@ -230,6 +237,15 @@ class BuildBody(BaseModel):
 
     update_lock: bool = False
     """Rewrite the tool lock from what the servers offer now, approving those descriptions."""
+
+
+class EvalBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repeat: int = Field(default=1, ge=1, le=10)
+    """Run every case this many times."""
+    agent: str | None = Field(default=None, min_length=1, max_length=128)
+    """Run only this agent's cases."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -816,6 +832,145 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             }
         )
 
+    evaluations = Evaluations()
+
+    def _eval_cases(authoring: Authoring) -> tuple[list[EvalCase], list[str]]:
+        """The app's cases, and why the policy in force can't run them. A case is checked
+        against the running policy, not the saved files, because that is what runs it."""
+        found = authoring.eval_cases()
+        cases = list(found.cases) if found is not None else []
+        registry = deps.enforcer.pdp.bundle.registry
+        problems: list[str] = []
+        for case in cases:
+            record = registry.agent(case.agent)
+            if record is None:
+                problems.append(f"case {case.id!r}: agent {case.agent!r} isn't in the build")
+            elif case.intent not in {intent.name for intent in record.intents}:
+                problems.append(
+                    f"case {case.id!r}: intent {case.intent!r} isn't in the build "
+                    f"for agent {case.agent!r}"
+                )
+        return cases, problems
+
+    async def dev_evals(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            cases, problems = await asyncio.to_thread(_eval_cases, authoring)
+        except BuildError as error:
+            cases, problems = [], list(error.problems)
+        job = evaluations.job
+        return JSONResponse(
+            {
+                "cases": [
+                    {
+                        "id": case.id,
+                        "agent": case.agent,
+                        "skill": case.skill,
+                        "intent": case.intent,
+                        "prompt": case.prompt,
+                    }
+                    for case in cases
+                ],
+                "problems": problems,
+                "job": job.body() if job is not None else None,
+            }
+        )
+
+    async def dev_start_evals(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            body = EvalBody.model_validate_json(await request.body() or b"{}")
+        except ValidationError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        try:
+            cases, problems = await asyncio.to_thread(_eval_cases, authoring)
+        except BuildError as error:
+            cases, problems = [], list(error.problems)
+        if body.agent is not None:
+            cases = [case for case in cases if case.agent == body.agent]
+        if problems or not cases:
+            return JSONResponse(
+                {"error": "invalid_app", "problems": problems or ["There are no cases to run"]},
+                status_code=422,
+            )
+        runs = deps.runs
+        bundle = deps.enforcer.pdp.bundle
+        records = {case.agent: bundle.registry.agent(case.agent) for case in cases}
+        if runs is None or any(
+            record is None or record.model not in runs.providers for record in records.values()
+        ):
+            return JSONResponse({"error": "model_not_configured"}, status_code=503)
+        if evaluations.running:
+            return JSONResponse({"error": "evals_running"}, status_code=409)
+        # Eval decisions go to a log of their own, removed with the job, so they never join
+        # the audit trail. Each is still durable before its tool runs. Nothing can approve an
+        # escalated call, so it is denied; a call the policy allows outright runs for real.
+        workdir = tempfile.TemporaryDirectory(prefix="stateway-evals-")
+        log = DecisionLog(Path(workdir.name) / "decisions.jsonl")
+        eval_calls = ToolCalls(
+            gateway,
+            Enforcer(deps.enforcer.pdp, log, approver=DenyAllApprover()),
+            TraceRecorder(),
+            tenant_id=deps.tenant_id,
+            skills=calls.skills,
+        )
+        max_turns = runs.max_turns
+        providers = runs.providers
+
+        async def run_case(case: EvalCase) -> RunResult:
+            record = records[case.agent]
+            if record is None:  # Checked above; the registry is immutable.
+                raise RuntimeError("unregistered agent")
+            session = Session(
+                intent=case.intent,
+                tenant_id=deps.tenant_id,
+                on_behalf_of=case.user or authoring.subject,
+            )
+            agent = build_agent(
+                record,
+                providers[record.model],
+                eval_calls,
+                TraceRecorder(),
+                session,
+                policy_bundle_digest=bundle.digest,
+                max_turns=max_turns,
+            )
+            try:
+                async with asyncio.timeout(_EVAL_RUN_SECONDS):
+                    return await agent.run(case.prompt, session)
+            except TimeoutError:
+                # The case fails; the job goes on to the next one.
+                return RunResult(
+                    run_id=session.run_id,
+                    end_reason="error",
+                    final_text="",
+                    turns=0,
+                    usage=Usage(),
+                    error="timeout",
+                )
+
+        def finished() -> None:
+            log.close()
+            workdir.cleanup()
+
+        grouped: dict[str, list[EvalCase]] = {}
+        for case in cases:
+            grouped.setdefault(case.agent, []).append(case)
+        job = evaluations.start(grouped, run_case, repeat=body.repeat, finished=finished)
+        return JSONResponse(job.body(), status_code=202)
+
+    async def dev_cancel_evals(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        await evaluations.cancel()
+        job = evaluations.job
+        return JSONResponse(job.body() if job is not None else {"error": "not_found"})
+
     async def dev_tools(request: Request) -> Response:
         authoring = _authoring(request)
         if authoring is None:
@@ -1140,6 +1295,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
+                await evaluations.cancel()
                 if deps.runs is not None:
                     # Runs end before the last flush, so the decisions they made are shipped.
                     await deps.runs.manager.aclose()
@@ -1171,6 +1327,9 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/audit/runs/{run_id}", audit_run, methods=["GET"]),
             Route("/v1/dev/app", dev_app, methods=["GET"]),
             Route("/v1/dev/app/build", dev_build, methods=["POST"]),
+            Route("/v1/dev/app/evals", dev_evals, methods=["GET"]),
+            Route("/v1/dev/app/evals", dev_start_evals, methods=["POST"]),
+            Route("/v1/dev/app/evals/cancel", dev_cancel_evals, methods=["POST"]),
             Route("/v1/dev/app/replay", dev_replay, methods=["POST"]),
             Route("/v1/dev/app/tools", dev_tools, methods=["GET"]),
             Route("/v1/dev/app/files/{path:path}", dev_read_file, methods=["GET"]),

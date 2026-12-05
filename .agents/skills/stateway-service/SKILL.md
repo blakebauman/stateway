@@ -57,6 +57,9 @@ the check, and a rebuild. Only `_dev` in `cli.py` constructs `Authoring`; never 
 `ServiceConfig` or `dependencies`, because a deployment must have no route that edits an app.
 It writes only the manifest, the registry and `SKILL.md` files inside the app directory,
 refuses links and paths that leave it, and never writes the tool lock directly.
+`Evaluations` in `evaluation.py` runs the app's eval cases as one in-memory job. Keep its
+decisions in the job's own temporary log with `DenyAllApprover`, and its runs untraced, so an
+eval never joins the audit trail or reaches an approver.
 `Authoring.replay` compiles the registry on disk and replays the local log against it; it
 must stay read-only and never touch `deps.enforcer.pdp`.
 `offered_tools` in `release.py` compares what the servers offer with the manifest and the

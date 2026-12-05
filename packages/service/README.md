@@ -18,6 +18,9 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/audit/runs/{run_id}` | viewer | One run's trace events, in order |
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
 | `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
+| `GET /v1/dev/app/evals` | local author | Under `stateway dev` only: the app's eval cases, why the build can't run them if it can't, and the current or last eval job. |
+| `POST /v1/dev/app/evals` | local author | Start an eval job: every case, `repeat` times (1 to 10), optionally for one `agent`. One job at a time; `409 evals_running` otherwise. |
+| `POST /v1/dev/app/evals/cancel` | local author | Stop the running eval job. |
 | `POST /v1/dev/app/replay` | local author | Under `stateway dev` only: decide the newest 5,000 recorded requests again under the policy the registry on disk compiles to. Returns the counts and each decision whose outcome would change. Writes nothing. |
 | `GET /v1/dev/app/tools` | local author | Under `stateway dev` only: what each server offers now, with each tool's description and its state against the manifest and the lock (`approved`, `changed`, `unapproved` or `available`), plus enabled tools a server doesn't offer |
 | `POST /v1/dev/app/build` | local author | Under `stateway dev` only: build the files and reload the running service. Body `{"update_lock": false}`. A build that fails answers 422 with its problems and changes nothing. |
@@ -311,6 +314,15 @@ route that edits an app.
 - **Tools.** `/v1/dev/app/tools` asks each server in `[dev.servers]` what it offers and
   compares it with the manifest and the lock. It only reads. A tool marked `changed` has a
   different description, input schema, server or owner from the one the lock approves.
+- **Evals.** `/v1/dev/app/evals` runs the cases in the file the manifest names with `evals`
+  against the build in force, with the models under `[dev.models]`.
+  - A call the policy allows runs against your dev servers for real. A call that needs
+    approval is denied, because nothing can approve it.
+  - Eval decisions go to a log of their own that is deleted when the job ends, and eval runs
+    aren't traced, so neither appears under Decisions or Runs.
+  - One run may take five minutes; after that its case fails and the job goes on.
+  - The result is held in memory: per case, how many runs passed and the grader's reasons.
+    It is not promotion evidence; `stateway_evals.to_evidence` still produces that.
 - **Replay.** `/v1/dev/app/replay` compiles the registry as saved, without building, and
   decides the local log's recorded requests under it. It needs only the policy inputs the
   log holds. The policy in force and the log are untouched.
@@ -334,6 +346,7 @@ and says so when the person's access doesn't include it:
 | Runs | viewer | Recent runs from the trace log, with each run's model calls, tool calls and decisions in order |
 | Release | viewer | The loaded policy bundle, agents, intents and tools |
 | App | under `stateway dev` only | Edit the manifest, the registry and the skills, see the check's problems, and build and reload |
+| Evals | under `stateway dev` only | Run the app's eval cases with a real model and see which pass |
 | Replay | under `stateway dev` only | See which recorded decisions the saved files would change, before building |
 | Tools | under `stateway dev` only | See what each server offers and which descriptions changed since they were approved, then approve them and build |
 

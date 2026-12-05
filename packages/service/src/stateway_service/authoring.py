@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from stateway_evals import EvalCases
 from stateway_policy import (
     PolicyDecisionPoint,
     ReplayReport,
@@ -45,7 +46,7 @@ class AuthoringError(Exception):
 class AppFile:
     path: str
     """Relative to the app directory, with forward slashes."""
-    kind: Literal["manifest", "registry", "skill", "lock"]
+    kind: Literal["manifest", "registry", "skill", "evals", "lock"]
     editable: bool
 
 
@@ -96,8 +97,8 @@ class Authoring:
         return self._inside(manifest.skills_dir) if manifest.skills_dir is not None else None
 
     def files(self) -> list[AppFile]:
-        """The manifest, the registry, each skill and the tool lock. A manifest that doesn't
-        load lists only itself and the lock, so it can be fixed."""
+        """The manifest, the registry, each skill, the eval cases and the tool lock. A
+        manifest that doesn't load lists only itself and the lock, so it can be fixed."""
         found = [AppFile(self.manifest_path.name, "manifest", editable=True)]
         try:
             manifest = load_manifest(self.manifest_path)
@@ -115,6 +116,10 @@ class Authoring:
                     if skill.is_file() and not skill.is_symlink() and not folder.is_symlink():
                         path = (PurePosixPath(skills) / folder.name / _SKILL_FILE).as_posix()
                         found.append(AppFile(path, "skill", editable=True))
+            evals = self._inside(manifest.evals) if manifest.evals else None
+            if evals is not None and (self.root / evals).is_file():
+                if not (self.root / evals).is_symlink():
+                    found.append(AppFile(evals, "evals", editable=True))
         if (self.root / LOCK_NAME).is_file():
             # The lock is the record of approved tool descriptions. A build rewrites it when
             # asked to; it is never typed by hand here.
@@ -185,6 +190,20 @@ class Authoring:
             raise BuildError([str(error)]) from None
         records = recent_decisions(decision_log, limit=limit)
         return replay(reversed(records), candidate)
+
+    def eval_cases(self) -> EvalCases | None:
+        """The cases in the file the manifest names with ``evals``, or None when it names
+        none. Raises :class:`BuildError` when the file can't be read."""
+        try:
+            manifest = load_manifest(self.manifest_path)
+            if manifest.evals is None:
+                return None
+            path = self._inside(manifest.evals)
+            if path is None:
+                raise ValueError(f"{manifest.evals} is outside the app directory")
+            return EvalCases.load(self.root / path)
+        except (OSError, ValueError) as error:
+            raise BuildError([str(error)]) from None
 
     async def tools(self) -> ToolReport:
         """What each server offers now, against the manifest and the lock. Reads only."""
