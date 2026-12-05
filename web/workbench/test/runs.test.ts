@@ -12,6 +12,8 @@ import {
 import {
   appState,
   buildResult,
+  evalRefusal,
+  evalState,
   filePath,
   fileText,
   needsApproval,
@@ -319,4 +321,35 @@ test('a replay reply becomes counts and the decisions that would change', () => 
     kind: 'failed',
     problems: ['registry.toml: bad'],
   });
+});
+
+test('an evals reply becomes the cases and a result for each finished case', () => {
+  const state = evalState({
+    status: 200,
+    body: {
+      cases: [{ id: 'a', agent: 'docs', skill: null, intent: 'answer', prompt: 'What?' }, {}],
+      problems: [],
+      job: {
+        state: 'completed',
+        total: 2,
+        done: 2,
+        repeat: 2,
+        started_at: '2026-12-05T00:00:00Z',
+        error: null,
+        results: [{ agent: 'docs', case: 'a', passes: 1, runs: 2, failures: ['x'] }, {}],
+      },
+    },
+  });
+  expect(state?.cases).toEqual([
+    { id: 'a', agent: 'docs', skill: null, intent: 'answer', prompt: 'What?' },
+  ]);
+  expect(state?.job?.results).toEqual([
+    { agent: 'docs', case: 'a', passes: 1, runs: 2, failures: ['x'] },
+  ]);
+  expect(evalState({ status: 200, body: { cases: [], job: { state: 'odd' } } })?.job).toBeNull();
+  expect(evalState({ status: 404, body: {} })).toBeUndefined();
+  expect(evalRefusal({ status: 409, body: { error: 'evals_running' } })).toEqual([
+    'An eval job is already running.',
+  ]);
+  expect(evalRefusal({ status: 422, body: { problems: ['p'] } })).toEqual(['p']);
 });

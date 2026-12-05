@@ -71,7 +71,8 @@
   - [x] The tool catalog under `stateway dev`: see what each server offers and what changed,
     and approve it.
   - [x] Replay under `stateway dev`: which recorded decisions the saved files would change.
-  - [ ] Evals under `stateway dev`.
+  - [x] Evals under `stateway dev`: run the app's cases file and see which cases pass.
+  - [ ] Skill ablation and promotion evidence from the workbench.
 - [ ] A first chat channel, with approvals in the channel.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
