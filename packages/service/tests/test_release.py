@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx2
 import pytest
 from mcp.server.mcpserver import MCPServer
-from stateway_policy import load_bundle
+from stateway_policy import DecisionRequest, load_bundle
 from stateway_service import (
     BuildError,
     Caller,
@@ -461,6 +461,11 @@ async def test_dev_edits_the_app_files_and_rebuilds_the_running_release(tmp_path
     )
     author = {"authorization": f"Bearer {local.caller_token.read_text().strip()}"}
     approver = {"authorization": f"Bearer {local.approver_token.read_text().strip()}"}
+    for tool in ("read_doc", "write_doc"):
+        recorded = DecisionRequest(
+            agent_id="docs", tool=tool, intent="edit", inputs={"path": "a"}, tenant_id="local"
+        )
+        await service.enforcer.enforce(recorded)
     web = build_app(service)
     lock_before = (root / "stateway.lock").read_text()
     async with web.router.lifespan_context(web):
@@ -518,6 +523,8 @@ async def test_dev_edits_the_app_files_and_rebuilds_the_running_release(tmp_path
                 headers=author,
             )
             assert broken.status_code == 200 and broken.json()["problems"]
+            unreplayable = await http.post("/v1/dev/app/replay", headers=author)
+            assert unreplayable.status_code == 422 and unreplayable.json()["problems"]
             failed = await http.post("/v1/dev/app/build", json={}, headers=author)
             assert failed.status_code == 422 and failed.json()["error"] == "build_failed"
             assert failed.json()["problems"]
@@ -534,6 +541,19 @@ async def test_dev_edits_the_app_files_and_rebuilds_the_running_release(tmp_path
                 "/v1/dev/app/files/registry.toml", json={"text": changed}, headers=author
             )
             assert fixed.json()["problems"] == []
+
+            # Before building, replay shows which recorded decisions the saved files change.
+            replayed = (await http.post("/v1/dev/app/replay", headers=author)).json()
+            assert (replayed["total"], replayed["unchanged"]) == (2, 1)
+            assert (replayed["newly_denied"], replayed["newly_allowed"]) == (1, 0)
+            assert replayed["candidate_digest"] != replayed["running_digest"]
+            (change,) = replayed["changes"]
+            assert (change["tool"], change["recorded"], change["candidate"]) == (
+                "read_doc",
+                "allow",
+                "deny",
+            )
+            assert (await http.post("/v1/dev/app/replay", headers=approver)).status_code == 403
             added = await http.put(
                 "/v1/dev/app/files/skills/draft/SKILL.md", json={"text": SKILL}, headers=author
             )

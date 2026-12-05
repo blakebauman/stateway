@@ -15,9 +15,17 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
+from stateway_policy import (
+    PolicyDecisionPoint,
+    ReplayReport,
+    compile_bundle,
+    load_registry,
+    recent_decisions,
+    replay,
+)
 
 from .manifest import LOCK_NAME, load_manifest
-from .release import ToolReport, check_app, offered_tools
+from .release import BuildError, ToolReport, check_app, offered_tools
 
 __all__ = ["AppFile", "Authoring", "AuthoringError", "Rebuilt"]
 
@@ -161,6 +169,22 @@ class Authoring:
     def check(self) -> list[str]:
         """What ``stateway check`` reports for the files as they are now."""
         return check_app(self.manifest_path)
+
+    def replay(self, decision_log: Path, *, limit: int) -> ReplayReport:
+        """Decide the newest ``limit`` recorded requests again under the policy the files on
+        disk compile to, and report which outcomes would change. Nothing is written, and the
+        policy in force is untouched. Raises :class:`BuildError` when the registry doesn't
+        compile."""
+        try:
+            manifest = load_manifest(self.manifest_path)
+            registry = self._inside(manifest.registry)
+            if registry is None:
+                raise ValueError("the registry is outside the app directory")
+            candidate = PolicyDecisionPoint(compile_bundle(load_registry(self.root / registry)))
+        except (OSError, ValueError) as error:
+            raise BuildError([str(error)]) from None
+        records = recent_decisions(decision_log, limit=limit)
+        return replay(reversed(records), candidate)
 
     async def tools(self) -> ToolReport:
         """What each server offers now, against the manifest and the lock. Reads only."""

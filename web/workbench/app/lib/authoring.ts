@@ -108,3 +108,50 @@ export function toolReport(reply: Reply): ToolReport | undefined {
 export function needsApproval(report: ToolReport): boolean {
   return report.tools.some((tool) => tool.state === 'changed' || tool.state === 'unapproved');
 }
+
+/** A recorded decision whose outcome the files on disk would change. */
+export interface ReplayChange {
+  decision_id: string;
+  tool: string;
+  intent: string;
+  recorded: string;
+  candidate: string;
+  candidate_reason_code: string;
+  candidate_policy_ids: string[];
+}
+
+export type ReplayResult =
+  | {
+      kind: 'replayed';
+      total: number;
+      unchanged: number;
+      newlyDenied: number;
+      newlyAllowed: number;
+      /** Whether the files compile to the policy already in force. */
+      samePolicy: boolean;
+      changes: ReplayChange[];
+    }
+  | { kind: 'failed'; problems: string[] };
+
+/** What the reply to a replay means. */
+export function replayResult(reply: Reply): ReplayResult {
+  const fields = record(reply.body);
+  if (reply.status === 200 && typeof fields.total === 'number' && Array.isArray(fields.changes)) {
+    return {
+      kind: 'replayed',
+      total: fields.total,
+      unchanged: typeof fields.unchanged === 'number' ? fields.unchanged : 0,
+      newlyDenied: typeof fields.newly_denied === 'number' ? fields.newly_denied : 0,
+      newlyAllowed: typeof fields.newly_allowed === 'number' ? fields.newly_allowed : 0,
+      samePolicy: fields.candidate_digest === fields.running_digest,
+      changes: fields.changes.filter(
+        (item): item is ReplayChange => typeof record(item).decision_id === 'string',
+      ),
+    };
+  }
+  const problems = strings(fields.problems);
+  return {
+    kind: 'failed',
+    problems: problems.length > 0 ? problems : [`The service answered ${reply.status}.`],
+  };
+}

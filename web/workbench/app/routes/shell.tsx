@@ -3,6 +3,7 @@ import {
   Activity,
   Boxes,
   FilePen,
+  History,
   ListChecks,
   MessagesSquare,
   UserCheck,
@@ -24,6 +25,7 @@ const NAV = [
 const AUTHORING = [
   { to: '/app', label: 'App', icon: FilePen },
   { to: '/tools', label: 'Tools', icon: Wrench },
+  { to: '/replay', label: 'Replay', icon: History },
 ] as const;
 
 /** The workbench's pages, with navigation beside them. */

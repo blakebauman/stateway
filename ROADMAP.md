@@ -70,7 +70,8 @@
   - [x] Authoring under `stateway dev`: edit the app's files, check, build and reload.
   - [x] The tool catalog under `stateway dev`: see what each server offers and what changed,
     and approve it.
-  - [ ] Evals and replay.
+  - [x] Replay under `stateway dev`: which recorded decisions the saved files would change.
+  - [ ] Evals under `stateway dev`.
 - [ ] A first chat channel, with approvals in the channel.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
