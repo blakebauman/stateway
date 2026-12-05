@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
@@ -63,6 +63,7 @@ from stateway_telemetry import IntentSelected, TraceRecorder
 from .calls import CallContext, ToolCalls
 from .identity import IdentityMap, IdentityVerifier
 from .runs import CallerGrant, HostedRuns, RunRequest, build_agent, sse, status_body
+from .workbench import WORKBENCH_PATH, Workbench
 
 __all__ = [
     "DECISION_META",
@@ -184,6 +185,8 @@ class ServiceDependencies:
     """Per agent, the rules that choose a hosted run's intent when the caller names none."""
     intent_bands: IntentBands | None = None
     """Confidence needed to bind or refuse an intent. None uses the defaults."""
+    workbench: Workbench | None = None
+    """The workbench's static files. None leaves ``/workbench`` answering 404."""
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -208,8 +211,10 @@ class _Identity:
         principals: _Principals,
         tenant_id: str,
         require_bound_intent: bool,
+        public_prefix: str | None = None,
     ) -> None:
         self._app = app
+        self._public_prefix = public_prefix
         self._tenant = tenant_id
         self._require_bound_intent = require_bound_intent
         self._verifier = verifier
@@ -219,6 +224,12 @@ class _Identity:
         if scope["type"] != "http" or scope["path"] in _PUBLIC:
             await self._app(scope, receive, send)
             return
+        prefix = self._public_prefix
+        if prefix is not None and scope["method"] in {"GET", "HEAD"}:
+            # Static files only: they hold nothing about the deployment.
+            if scope["path"] == prefix or scope["path"].startswith(prefix + "/"):
+                await self._app(scope, receive, send)
+                return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         caller = await self._verifier.verify(headers)
         principals = self._principals
@@ -829,6 +840,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                         shipper.status.last_error = type(error).__name__
                 await _compact_shipped()
 
+    async def workbench_files(request: Request) -> Response:
+        if deps.workbench is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        if request.url.path == WORKBENCH_PATH:
+            # The page's asset paths are relative to the trailing slash.
+            return RedirectResponse(WORKBENCH_PATH + "/", status_code=308)
+        return deps.workbench.response(request.path_params.get("path", ""))
+
     app = Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
@@ -840,6 +859,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/runs/{run_id}", run_status, methods=["GET"]),
             Route("/v1/runs/{run_id}/events", run_events, methods=["GET"]),
             Route("/v1/runs/{run_id}/cancel", cancel_run, methods=["POST"]),
+            Route(WORKBENCH_PATH, workbench_files, methods=["GET"]),
+            Route(WORKBENCH_PATH + "/{path:path}", workbench_files, methods=["GET"]),
             Mount("/", app=mcp_app),
         ],
         middleware=[
@@ -850,6 +871,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 principals=principals,
                 tenant_id=deps.tenant_id,
                 require_bound_intent=deps.require_bound_intent,
+                public_prefix=WORKBENCH_PATH if deps.workbench is not None else None,
             ),
         ],
         lifespan=lifespan,

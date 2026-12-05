@@ -7,3 +7,7 @@
 .hypothesis
 dist
 build
+**/node_modules
+web/workbench/build
+packages/service/src/stateway_service/workbench_assets
+web/workbench/.react-router

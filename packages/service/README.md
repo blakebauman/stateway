@@ -16,6 +16,7 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/runs/{run_id}` | caller | The run's state and how many events it has |
 | `GET /v1/runs/{run_id}/events` | caller | The run's events as server-sent events. Resume with `Last-Event-ID` or `?after=`. |
 | `POST /v1/runs/{run_id}/cancel` | caller | Stop the run |
+| `GET /workbench/...` | none | The workbench's static files; 404 unless `[workbench]` is configured |
 
 ## Identity
 
@@ -269,6 +270,32 @@ generated `service.toml`, the decision log, and two static tokens with mode 0600
   tool arguments and results in run events.
 - The token in `.stateway/dev/approver-token` is the approver `dev-approver`, for
   `stateway approvals`.
+- When the workbench is available, the command prints a link to it. The installed image
+  carries the workbench; from a checkout, build it with `make web-check` and pass
+  `--workbench web/workbench/build/client`.
+
+## Workbench
+
+With a `[workbench]` section, the service serves the workbench at `/workbench/`: a page for
+trying an agent under an intent and seeing the policy decision for each tool call. It needs
+`[runs]`, since it starts hosted runs.
+
+```toml
+[workbench]
+# assets = "/path/to/built/workbench"   # default: the one the image carries
+```
+
+- **Identity.** The page's files are served without a caller identity, because a browser
+  can't attach one to a page load and the files hold nothing about the deployment. Every
+  call the page makes goes through the same identity check as any other client. Behind an
+  identity-aware proxy the proxy authenticates the browser and signs each request. Under
+  `stateway dev` the printed link carries the local token in its fragment, which the page
+  keeps in memory and removes from the address bar.
+- **Content.** The conversation lives in the page's memory and is gone on reload. Nothing is
+  written to browser storage except the light or dark theme choice.
+- **Browser rules.** The page is sent with a content security policy that allows scripts,
+  fonts and requests from the service's own origin only, allows the page's inline bootstrap
+  scripts by hash, and forbids framing.
 
 ## Hosted runs
 

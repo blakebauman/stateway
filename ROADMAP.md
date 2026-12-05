@@ -55,12 +55,17 @@
 - [x] The app manifest (`stateway.toml`), the tool lock (`stateway.lock`), `stateway check`
   and `stateway build`, and `release` in `service.toml`.
 - [x] `stateway init` and `stateway dev`.
-- [ ] Build the local Docker stack (`make serve`) from the example's manifest.
+- [x] Build the local Docker stack (`make serve`) from the example's manifest and its
+  committed tool lock.
 
 ## Next
 
-- [ ] A workbench: try an agent under an intent and see each decision, edit the app, manage
-  the tool catalog, run evals and replay.
+- [ ] A workbench (ADR-0011, proposed): try an agent under an intent and see each decision,
+  edit the app, manage the tool catalog, run evals and replay.
+  - [x] The playground page in `web/workbench`.
+  - [x] Serve it from the service at `/workbench`, and ship it in the image.
+  - [x] Run the web checks in CI, in the image build.
+  - [ ] Approvals and the decisions view, with the `viewer` role.
 - [ ] A first chat channel, with approvals in the channel.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.

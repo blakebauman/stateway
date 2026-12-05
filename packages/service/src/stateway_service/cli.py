@@ -95,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     dev.add_argument("--manifest", type=Path, default=Path(MANIFEST_NAME))
     dev.add_argument("--dir", type=Path, default=Path(".stateway/dev"), help="local state")
     dev.add_argument("--port", type=int)
+    dev.add_argument(
+        "--workbench",
+        type=Path,
+        help="a built workbench directory to serve at /workbench (default: the packaged one)",
+    )
     approvals = commands.add_parser("approvals", help="List or decide pending approvals")
     approvals.add_argument("--url", default=os.environ.get("STATEWAY_URL", "http://127.0.0.1:8080"))
     actions = approvals.add_subparsers(dest="action", required=True)
@@ -231,7 +236,9 @@ def _dev(args: argparse.Namespace) -> int:
         print(f"stateway: no manifest at {args.manifest}", file=sys.stderr)
         return 2
     try:
-        local = asyncio.run(prepare_dev(args.manifest, args.dir, port=args.port))
+        local = asyncio.run(
+            prepare_dev(args.manifest, args.dir, port=args.port, workbench=args.workbench)
+        )
         config = load_config(local.config)
         app = build_app(dependencies(config, local.environ, config_path=local.config))
     except BuildError as error:
@@ -245,6 +252,10 @@ def _dev(args: argparse.Namespace) -> int:
     print(f"stateway dev: {url} serving agents {', '.join(local.agents)}")
     print(f"  caller token:   {local.caller_token}")
     print(f"  approver token: {local.approver_token}")
+    if local.workbench:
+        # The token rides in the fragment, which a browser never sends to a server.
+        token = local.caller_token.read_text(encoding="utf-8").strip()
+        print(f"  workbench:      {url}/workbench/#token={token}")
     print(
         f'  start a run:    curl -s {url}/v1/runs -H "authorization: Bearer '
         f'$(cat {local.caller_token})" -d \'{{"agent": "{local.agents[0]}", '

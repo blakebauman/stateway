@@ -18,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from .identity import hash_token
 from .manifest import MANIFEST_NAME, AppManifest, load_manifest
 from .release import BuildError, BuiltRelease, build_release
+from .workbench import PACKAGED_ASSETS
 
 __all__ = ["DevEnvironment", "init_app", "prepare_dev"]
 
@@ -118,6 +119,8 @@ class DevEnvironment:
     approver_token: Path
     agents: tuple[str, ...]
     port: int
+    workbench: bool = False
+    """Whether the workbench is served at ``/workbench``."""
 
 
 def _token(path: Path) -> str:
@@ -142,6 +145,7 @@ async def prepare_dev(
     servers: Mapping[str, str | MCPServer] | None = None,
     environ: Mapping[str, str] | None = None,
     port: int | None = None,
+    workbench: Path | None = None,
 ) -> DevEnvironment:
     """Build the app into ``directory`` and write the local service configuration.
 
@@ -154,7 +158,7 @@ async def prepare_dev(
         raise BuildError([f"[dev.servers] has no address for: {', '.join(missing)}"])
     release_dir = _fresh_release_dir(directory)
     built = await build_release(manifest_path, release_dir, servers=servers)
-    return _configure(manifest, directory, built, environ, port)
+    return _configure(manifest, directory, built, environ, port, workbench)
 
 
 def _fresh_release_dir(directory: Path) -> Path:
@@ -171,8 +175,11 @@ def _configure(
     built: BuiltRelease,
     environ: Mapping[str, str] | None,
     port: int | None,
+    workbench: Path | None,
 ) -> DevEnvironment:
     release_dir = built.directory
+    if workbench is None and (PACKAGED_ASSETS / "index.html").is_file():
+        workbench = PACKAGED_ASSETS
     agents = tuple(sorted(built.release.allowlists))
     (directory / "data").mkdir(exist_ok=True)
     chosen_port = port or manifest.dev.port
@@ -192,6 +199,8 @@ def _configure(
     ]
     for model, endpoint in manifest.dev.models.items():
         parts.append(_table(f"models.{json.dumps(model)}", endpoint.model_dump(exclude_none=True)))
+    if workbench is not None:
+        parts.append(_table("workbench", {"assets": str(workbench.resolve())}))
     parts.append('[auth]\nmode = "static"\n')
     config = directory / "service.toml"
     config.write_text("\n".join(parts), encoding="utf-8")
@@ -202,4 +211,6 @@ def _configure(
     )
     env = dict(os.environ if environ is None else environ)
     env["STATEWAY_SERVICE_TOKEN_HASHES"] = hashes
-    return DevEnvironment(config, env, caller_token, approver_token, agents, chosen_port)
+    return DevEnvironment(
+        config, env, caller_token, approver_token, agents, chosen_port, workbench is not None
+    )

@@ -35,6 +35,7 @@ from .identity import IdentityMap, IdentityVerifier, JwtVerifier, StaticTokenVer
 from .manifest import Release
 from .runs import CallerGrant, HostedRuns
 from .storage import store_from_url
+from .workbench import PACKAGED_ASSETS, Workbench, WorkbenchError
 
 __all__ = [
     "AuthConfig",
@@ -140,6 +141,15 @@ class ShippingConfig(BaseModel):
     max_records: int = Field(default=1000, ge=1, le=100_000)
     retain_local_records: int | None = Field(default=10_000, ge=0)
     """Shipped records to keep in the local log; ``None`` keeps everything."""
+
+
+class WorkbenchConfig(BaseModel):
+    """The workbench (ADR-0011). Without this section ``/workbench`` answers 404."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    assets: Path | None = None
+    """A built workbench directory. None uses the one the installed package carries."""
 
 
 class RunsConfig(BaseModel):
@@ -250,6 +260,7 @@ class ServiceConfig(BaseModel):
     revoked: RevokedConfig = RevokedConfig()
     skills: SkillsConfig | None = None
     runs: RunsConfig | None = None
+    workbench: WorkbenchConfig | None = None
     callers: dict[str, CallerConfig] = Field(default_factory=dict)
     """Verified subjects that may start hosted runs. Needs ``[runs]``."""
     models: dict[str, ModelConfig] = Field(default_factory=dict)
@@ -260,6 +271,8 @@ class ServiceConfig(BaseModel):
     def _runs_settings_need_runs(self) -> ServiceConfig:
         if self.runs is None and (self.callers or self.models):
             raise ValueError("callers and models need a [runs] section")
+        if self.runs is None and self.workbench is not None:
+            raise ValueError("[workbench] needs a [runs] section: the page starts hosted runs")
         return self
 
     @model_validator(mode="after")
@@ -311,6 +324,10 @@ def load_config(path: Path) -> ServiceConfig:
             for key_id, key_path in keys.items():
                 if not Path(key_path).is_absolute():
                     keys[key_id] = str(base / key_path)
+    workbench = data.get("workbench")
+    if isinstance(workbench, dict) and "assets" in workbench:
+        if not Path(workbench["assets"]).is_absolute():
+            workbench["assets"] = str(base / workbench["assets"])
     auth = data.get("auth")
     if isinstance(auth, dict) and "jwks_file" in auth and not Path(auth["jwks_file"]).is_absolute():
         auth["jwks_file"] = str(base / auth["jwks_file"])
@@ -459,12 +476,22 @@ def dependencies(
         approvals=queue,
         approvers=dict(config.approvers),
         runs=runs,
+        workbench=_workbench(config),
         callers=state.callers,
         intent_rules=state.intent_rules,
         shippers=shippers,
         ship_interval_seconds=config.shipping.interval_seconds if config.shipping else 30,
         retain_local_records=config.shipping.retain_local_records if config.shipping else None,
     )
+
+
+def _workbench(config: ServiceConfig) -> Workbench | None:
+    if config.workbench is None:
+        return None
+    try:
+        return Workbench(config.workbench.assets or PACKAGED_ASSETS)
+    except WorkbenchError as error:
+        raise ConfigurationError(str(error)) from error
 
 
 def _hosted_runs(config: ServiceConfig, env: Mapping[str, str]) -> HostedRuns | None:

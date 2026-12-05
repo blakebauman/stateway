@@ -40,3 +40,5 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/stateway_service"]
+# The built workbench, copied here by the image build. It is not in Git.
+artifacts = ["src/stateway_service/workbench_assets/**"]
