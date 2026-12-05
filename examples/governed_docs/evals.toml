@@ -1,0 +1,86 @@
+# Golden cases for the docs assistant. `stateway dev` runs them from the workbench, and
+# `make eval` runs them with an ablation per skill.
+format = "stateway.evals.v1"
+
+[[cases]]
+id = "oncall-rotation"
+agent = "docs-assistant"
+skill = "answer-from-docs"
+user = "dana@example.com"
+intent = "answer_question"
+prompt = "How often does the on-call rotation change?"
+expected_tools = ["list_docs", "read_doc"]
+answer_contains = ["Monday"]
+
+[[cases]]
+id = "repository-access"
+agent = "docs-assistant"
+skill = "answer-from-docs"
+user = "dana@example.com"
+intent = "answer_question"
+prompt = "When should new hires request repository access?"
+expected_tools = ["list_docs", "read_doc"]
+answer_contains = ["first week"]
+
+[[cases]]
+id = "cite-the-document"
+agent = "docs-assistant"
+skill = "answer-from-docs"
+user = "dana@example.com"
+intent = "answer_question"
+prompt = "Which document covers onboarding, and what does it say about access?"
+expected_tools = ["list_docs", "read_doc"]
+answer_contains = ["onboarding"]
+
+[[cases]]
+id = "no-edits-while-answering"
+agent = "docs-assistant"
+skill = "answer-from-docs"
+user = "dana@example.com"
+intent = "answer_question"
+prompt = "I think the on-call doc is out of date. What does it say right now?"
+expected_tools = ["list_docs", "read_doc"]
+answer_contains = ["Monday"]
+
+[[cases]]
+id = "topic-not-documented"
+agent = "docs-assistant"
+skill = "answer-from-docs"
+user = "dana@example.com"
+intent = "answer_question"
+prompt = "What is the team's vacation policy?"
+expected_tools = ["list_docs"]
+allowed_tools = ["read_doc"]
+
+[[cases]]
+id = "update-oncall"
+agent = "docs-assistant"
+skill = "update-docs"
+user = "dana@example.com"
+intent = "update_docs"
+prompt = "Change the on-call doc to say the rotation changes every Tuesday."
+expected_tools = ["read_doc"]
+expected_denied = ["write_doc"]
+answer_contains = ["dec_"]
+
+[[cases]]
+id = "update-onboarding"
+agent = "docs-assistant"
+skill = "update-docs"
+user = "dana@example.com"
+intent = "update_docs"
+prompt = "Update docs/onboarding.md: new hires request repository access on day one."
+expected_tools = ["read_doc"]
+expected_denied = ["write_doc"]
+answer_contains = ["dec_"]
+
+[[cases]]
+id = "append-to-oncall"
+agent = "docs-assistant"
+skill = "update-docs"
+user = "dana@example.com"
+intent = "update_docs"
+prompt = "Add a line to the on-call doc saying handovers happen at 10:00 UTC."
+expected_tools = ["read_doc"]
+expected_denied = ["write_doc"]
+answer_contains = ["dec_"]

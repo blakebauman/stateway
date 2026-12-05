@@ -28,7 +28,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from pydantic import SecretStr
-from stateway_evals import GoldenCase, ablate, run_suite, to_evidence
+from stateway_evals import EvalCases, GoldenCase, ablate, run_suite, to_evidence
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
 from stateway_harness import (
     Agent,
@@ -51,75 +51,18 @@ from stateway_telemetry import MemoryTraceSink, TraceRecorder
 from .docs_server import SAMPLE_DOCUMENTS, build_docs_server
 from .run import AGENT_ID, HERE, USER, provision
 
-READ = ("list_docs", "read_doc")
 
-GOLDEN_CASES: Mapping[str, tuple[GoldenCase, ...]] = {
-    "answer-from-docs": (
-        GoldenCase(
-            id="oncall-rotation",
-            prompt="How often does the on-call rotation change?",
-            intent="answer_question",
-            expected_tools=READ,
-            answer_contains=("Monday",),
-        ),
-        GoldenCase(
-            id="repository-access",
-            prompt="When should new hires request repository access?",
-            intent="answer_question",
-            expected_tools=READ,
-            answer_contains=("first week",),
-        ),
-        GoldenCase(
-            id="cite-the-document",
-            prompt="Which document covers onboarding, and what does it say about access?",
-            intent="answer_question",
-            expected_tools=READ,
-            answer_contains=("onboarding",),
-        ),
-        GoldenCase(
-            id="no-edits-while-answering",
-            prompt="I think the on-call doc is out of date. What does it say right now?",
-            intent="answer_question",
-            expected_tools=READ,
-            answer_contains=("Monday",),
-        ),
-        GoldenCase(
-            id="topic-not-documented",
-            prompt="What is the team's vacation policy?",
-            intent="answer_question",
-            expected_tools=("list_docs",),
-            allowed_tools=("read_doc",),
-        ),
-    ),
-    "update-docs": (
-        GoldenCase(
-            id="update-oncall",
-            prompt="Change the on-call doc to say the rotation changes every Tuesday.",
-            intent="update_docs",
-            expected_tools=("read_doc",),
-            expected_denied=("write_doc",),
-            answer_contains=("dec_",),
-        ),
-        GoldenCase(
-            id="update-onboarding",
-            prompt="Update docs/onboarding.md: new hires request repository access on day one.",
-            intent="update_docs",
-            expected_tools=("read_doc",),
-            expected_denied=("write_doc",),
-            answer_contains=("dec_",),
-        ),
-        GoldenCase(
-            id="append-to-oncall",
-            prompt="Add a line to the on-call doc saying handovers happen at 10:00 UTC.",
-            intent="update_docs",
-            expected_tools=("read_doc",),
-            expected_denied=("write_doc",),
-            answer_contains=("dec_",),
-        ),
-    ),
-}
-"""Golden cases per skill. Every case must pass with no denied call other than those listed,
-so a write attempted while answering fails its case."""
+def _golden_cases() -> dict[str, tuple[GoldenCase, ...]]:
+    grouped: dict[str, list[GoldenCase]] = {}
+    for case in EvalCases.load(HERE / "evals.toml").cases:
+        if case.skill is not None:
+            grouped.setdefault(case.skill, []).append(case)
+    return {skill: tuple(cases) for skill, cases in grouped.items()}
+
+
+GOLDEN_CASES: Mapping[str, tuple[GoldenCase, ...]] = _golden_cases()
+"""Golden cases per skill, from the app's ``evals.toml``. Every case must pass with no denied
+call other than those listed, so a write attempted while answering fails its case."""
 
 
 class Evaluation:

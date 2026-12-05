@@ -8,6 +8,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import ValidationError
+from stateway_evals import EvalCases
 from stateway_gateway import (
     CatalogError,
     McpClientConnection,
@@ -147,7 +148,34 @@ def _load(manifest_path: Path) -> tuple[_Sources | None, list[str]]:
         compile_bundle(registry)
     except ValueError as error:
         problems.append(f"{manifest.registry}: {_problem(error)}")
+    if manifest.evals is not None:
+        problems += _eval_problems(root / manifest.evals, manifest.evals, registry)
     return _Sources(manifest, registry, tuple(skills)), problems
+
+
+def _eval_problems(path: Path, name: Path, registry: RegistrySnapshot) -> list[str]:
+    """Cases must name agents, intents and skills the registry has."""
+    try:
+        cases = EvalCases.load(path).cases
+    except (OSError, ValueError) as error:
+        return [f"{name}: {_problem(error)}"]
+    problems: list[str] = []
+    for case in cases:
+        agent = registry.agent(case.agent)
+        if agent is None:
+            problems.append(f"{name}: case {case.id!r} names unregistered agent {case.agent!r}")
+            continue
+        if case.intent not in {intent.name for intent in agent.intents}:
+            problems.append(
+                f"{name}: case {case.id!r} names intent {case.intent!r}, "
+                f"which agent {case.agent!r} doesn't declare"
+            )
+        if case.skill is not None and case.skill not in agent.skills:
+            problems.append(
+                f"{name}: case {case.id!r} measures skill {case.skill!r}, "
+                f"which agent {case.agent!r} doesn't use"
+            )
+    return problems
 
 
 def _lock_problems(manifest: AppManifest, lock_path: Path) -> list[str]:

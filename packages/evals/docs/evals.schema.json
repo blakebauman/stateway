@@ -1,0 +1,131 @@
+{
+  "$defs": {
+    "EvalCase": {
+      "additionalProperties": false,
+      "description": "A golden case for one of an app's agents.",
+      "properties": {
+        "agent": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Agent",
+          "type": "string"
+        },
+        "allowed_tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "answer_contains": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Answer Contains",
+          "type": "array"
+        },
+        "expected_denied": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Denied",
+          "type": "array"
+        },
+        "expected_tools": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Expected Tools",
+          "type": "array"
+        },
+        "id": {
+          "maxLength": 64,
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "intent": {
+          "title": "Intent",
+          "type": "string"
+        },
+        "mode": {
+          "default": "in_order",
+          "enum": [
+            "exact",
+            "in_order"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "prompt": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Prompt",
+          "type": "string"
+        },
+        "skill": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill"
+        },
+        "user": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "User"
+        }
+      },
+      "required": [
+        "id",
+        "prompt",
+        "intent",
+        "agent"
+      ],
+      "title": "EvalCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The cases file an app manifest names with ``evals``.",
+  "properties": {
+    "cases": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/EvalCase"
+      },
+      "title": "Cases",
+      "type": "array"
+    },
+    "format": {
+      "const": "stateway.evals.v1",
+      "title": "Format",
+      "type": "string"
+    }
+  },
+  "required": [
+    "format"
+  ],
+  "title": "EvalCases",
+  "type": "object"
+}

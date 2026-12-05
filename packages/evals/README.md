@@ -13,5 +13,8 @@ Golden cases, trajectory grading and with-skill versus without-skill ablation.
   distinct cases, so repeats never satisfy a minimum case count.
 - `ablate(cases, with_skill=..., without_skill=...)` compares the two variants with a
   `Judge`, judging each pair of runs separately (`repeat=N` as above). The default `TrajectoryJudge` is deterministic and sees outcome metrics only.
+- `EvalCases.load(path)` reads an app's cases file
+  ([`stateway.evals.v1`](docs/formats.md)); each `EvalCase` is a `GoldenCase` that also names
+  its agent and, optionally, the skill it measures and the user it runs for.
 - `to_evidence(skill, suite, ablation)` binds the results to the skill's digest for
   `stateway_skills.promote`.

@@ -96,6 +96,8 @@ class AppManifest(_Model):
     registry: Path = Path("registry.toml")
     skills_dir: Path | None = None
     """The directory holding one folder per skill. Required when ``skills`` is not empty."""
+    evals: Path | None = None
+    """The eval cases file (``stateway.evals.v1``), relative to the manifest."""
     skills: dict[_Name, SkillPromotion] = Field(default_factory=dict)
     servers: dict[_Name, ServerSpec] = Field(default_factory=dict)
     intent_rules: tuple[AgentIntentRules, ...] = ()
