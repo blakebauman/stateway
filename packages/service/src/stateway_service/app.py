@@ -19,6 +19,7 @@ session. Either way it is checked against the agent's declared intents.
 """
 
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -27,6 +28,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from mcp import types
@@ -59,7 +61,13 @@ from stateway_policy import (
 )
 from stateway_runtime import RunLimitExceeded, RunNotFound
 from stateway_skills import SkillBundle
-from stateway_telemetry import IntentSelected, TraceRecorder
+from stateway_telemetry import (
+    IntentSelected,
+    TraceRecorder,
+    encode,
+    recent_events,
+    summarize_runs,
+)
 
 from .authoring import Authoring, AuthoringError
 from .calls import CallContext, ToolCalls
@@ -92,6 +100,9 @@ _AUTHOR_KEY = "stateway_author"
 _LOOPBACK = frozenset({"127.0.0.1", "::1"})
 _VIEWER_KEY = "stateway_viewer"
 _MAX_DECISIONS = 200
+_MAX_RUNS = 200
+_TRACE_WINDOW_BYTES = 4 * 1024 * 1024
+"""How much of the end of the trace log the audit routes read for one request."""
 DECISION_META = "stateway_decision"
 """The ``_meta`` key under which ``/mcp`` results carry the decision that governed the call."""
 
@@ -200,6 +211,8 @@ class ServiceDependencies:
     """The workbench's static files. None leaves ``/workbench`` answering 404."""
     viewers: frozenset[str] = frozenset()
     """Verified subjects allowed to read the audit routes: decisions and what is loaded."""
+    trace_log: Path | None = None
+    """The JSONL trace file, for the audit routes that summarize runs. None answers 404."""
     authoring: Authoring | None = None
     """Set only by ``stateway dev``: routes that edit the app's files and rebuild it."""
 
@@ -652,6 +665,43 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             }
         )
 
+    async def audit_runs(request: Request) -> Response:
+        if getattr(request.state, _VIEWER_KEY, False) is not True:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        if deps.trace_log is None:
+            return JSONResponse({"error": "traces_not_configured"}, status_code=404)
+        try:
+            limit = int(request.query_params.get("limit", "50"))
+        except ValueError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        if not 1 <= limit <= _MAX_RUNS:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        try:
+            events = await asyncio.to_thread(
+                recent_events, deps.trace_log, max_bytes=_TRACE_WINDOW_BYTES
+            )
+        except OSError:
+            return JSONResponse({"error": "traces_unavailable"}, status_code=503)
+        runs = summarize_runs(events)[:limit]
+        return JSONResponse({"runs": [run.model_dump(mode="json") for run in runs]})
+
+    async def audit_run(request: Request) -> Response:
+        if getattr(request.state, _VIEWER_KEY, False) is not True:
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        if deps.trace_log is None:
+            return JSONResponse({"error": "traces_not_configured"}, status_code=404)
+        run_id = request.path_params["run_id"]
+        try:
+            events = await asyncio.to_thread(
+                recent_events, deps.trace_log, max_bytes=_TRACE_WINDOW_BYTES
+            )
+        except OSError:
+            return JSONResponse({"error": "traces_unavailable"}, status_code=503)
+        found = [json.loads(encode(event)) for event in events if event.run_id == run_id]
+        if not found:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        return JSONResponse({"run_id": run_id, "events": found})
+
     async def audit_release(request: Request) -> Response:
         if getattr(request.state, _VIEWER_KEY, False) is not True:
             return JSONResponse({"error": "forbidden"}, status_code=403)
@@ -1064,6 +1114,8 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/approvals/{decision_id}", decide_approval, methods=["POST"]),
             Route("/v1/audit/decisions", audit_decisions, methods=["GET"]),
             Route("/v1/audit/release", audit_release, methods=["GET"]),
+            Route("/v1/audit/runs", audit_runs, methods=["GET"]),
+            Route("/v1/audit/runs/{run_id}", audit_run, methods=["GET"]),
             Route("/v1/dev/app", dev_app, methods=["GET"]),
             Route("/v1/dev/app/build", dev_build, methods=["POST"]),
             Route("/v1/dev/app/files/{path:path}", dev_read_file, methods=["GET"]),

@@ -78,7 +78,7 @@ from stateway_service import (
     hash_token,
     load_config,
 )
-from stateway_telemetry import MemoryTraceSink, ToolCallTraced, TraceRecorder
+from stateway_telemetry import JsonlTraceSink, MemoryTraceSink, ToolCallTraced, TraceRecorder
 
 BASE = "http://127.0.0.1:8080"
 TOKEN = "docs-agent-token"  # noqa: S105 - test credential
@@ -507,6 +507,52 @@ async def test_viewers_read_decisions_and_what_is_loaded_and_nothing_else(
     assert {"name": "read_doc", "server": "docs", "usable": True, "revoked": False} in release[
         "tools"
     ]
+
+
+@pytest.mark.asyncio
+async def test_viewers_see_runs_summarized_from_traces_without_content(tmp_path: Path) -> None:
+    trace = tmp_path / "trace.jsonl"
+    base = await approval_deps(tmp_path, {"docs/a.md": "the document text"})
+    service = replace(
+        base,
+        verifier=StaticTokenVerifier(
+            {hash_token(TOKEN): "svc:docs", hash_token(VIEWER_TOKEN): "user:audit"}
+        ),
+        viewers=frozenset({"user:audit"}),
+        telemetry=TraceRecorder([JsonlTraceSink(trace)]),
+        trace_log=trace,
+    )
+    agent = {"authorization": f"Bearer {TOKEN}", "stateway-intent": "edit"}
+    viewer = {"authorization": f"Bearer {VIEWER_TOKEN}"}
+    async with running(service, {}) as http:
+        assert (await http.get("/v1/audit/runs", headers=viewer)).json() == {"runs": []}
+        async with httpx2.AsyncClient(
+            transport=http._transport,
+            base_url=BASE,
+            headers=agent | {"stateway-run-id": "run-7"},
+        ) as as_agent:
+            async with mcp_session(as_agent) as session:
+                await session.call_tool("read_doc", {"path": "docs/a.md"})
+                await session.call_tool("delete_doc", {"path": "docs/a.md"})
+        listing = await http.get("/v1/audit/runs", headers=viewer)
+        detail = await http.get("/v1/audit/runs/run-7", headers=viewer)
+        missing = await http.get("/v1/audit/runs/run-0", headers=viewer)
+        refused = await http.get("/v1/audit/runs", headers=agent)
+        invalid = await http.get("/v1/audit/runs?limit=0", headers=viewer)
+    (run,) = listing.json()["runs"]
+    assert (run["run_id"], run["tool_calls"], run["denied"]) == ("run-7", 2, 1)
+    assert run["agent_id"] is None and run["end_reason"] is None
+    events = detail.json()["events"]
+    assert [(event["tool"], event["outcome"]) for event in events] == [
+        ("read_doc", "allow"),
+        ("delete_doc", "deny"),
+    ]
+    assert "the document text" not in detail.text and "docs/a.md" not in detail.text
+    assert (missing.status_code, refused.status_code, invalid.status_code) == (404, 403, 422)
+
+    async with running(replace(service, trace_log=None), {}) as http:
+        off = await http.get("/v1/audit/runs", headers=viewer)
+    assert off.status_code == 404 and off.json() == {"error": "traces_not_configured"}
 
 
 def test_config_keeps_agents_and_approvers_apart(tmp_path: Path) -> None:

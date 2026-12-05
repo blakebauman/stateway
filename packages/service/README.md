@@ -14,6 +14,8 @@ or as the container image built from the repository's `Dockerfile`.
 | `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
 | `GET /v1/audit/decisions` | viewer | Recent decision records from the local log, newest first. Query: `limit` (1 to 200, default 50) and `before`, a sequence number. The reply's `before` is where to continue for older records, or `null` when the local log has no more. |
 | `GET /v1/audit/release` | viewer | What is loaded: the policy bundle's version and digest, the skills digest, the registered agents with their intents, and the catalog's tools with whether each is approved or revoked |
+| `GET /v1/audit/runs` | viewer | Recent runs summarized from the trace log, newest first: agent, intent, model calls, tool calls, denials, tokens and how the run ended. Query: `limit` (1 to 200, default 50). 404 `traces_not_configured` without `trace_log`. |
+| `GET /v1/audit/runs/{run_id}` | viewer | One run's trace events, in order |
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
 | `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
 | `POST /v1/dev/app/build` | local author | Under `stateway dev` only: build the files and reload the running service. Body `{"update_lock": false}`. A build that fails answers 422 with its problems and changes nothing. |
@@ -50,7 +52,9 @@ never trusted, and `/v1/decisions` rejects a body containing `agent_id`.
    else. A viewer can't be an agent, and a delegated token is never a viewer. Decision
    records name users and policy inputs, so grant this like access to the audit log. The
    routes read the service's local log; records already shipped and compacted away are in
-   the shipping destination.
+   the shipping destination. The run routes read the last 4 MiB of `trace_log`, so an older
+   run drops out of them, and a run that started before that window shows without its
+   agent and intent. Traces hold no prompts or tool content, and neither do these routes.
 
    ```toml
    viewers = ["user:audit@example.com"]
@@ -319,6 +323,7 @@ and says so when the person's access doesn't include it:
 | Playground | caller | Try an agent under an intent and see the policy decision for each tool call |
 | Approvals | approver | See the calls waiting for a person, and approve or deny each with a reason |
 | Decisions | viewer | Recent decision records, with the policies, inputs and approval behind each |
+| Runs | viewer | Recent runs from the trace log, with each run's model calls, tool calls and decisions in order |
 | Release | viewer | The loaded policy bundle, agents, intents and tools |
 | App | under `stateway dev` only | Edit the manifest, the registry and the skills, see the check's problems, and build and reload |
 

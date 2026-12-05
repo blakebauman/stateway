@@ -475,6 +475,7 @@ def dependencies(
         identities=IdentityMap(config.identities),
         telemetry=TraceRecorder(sinks),
         decision_log_dir=str(config.decision_log.parent),
+        trace_log=config.trace_log,
         allowed_hosts=config.allowed_hosts,
         allowed_origins=config.allowed_origins,
         approvals=queue,
