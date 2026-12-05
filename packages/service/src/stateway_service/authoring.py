@@ -1,0 +1,166 @@
+"""Authoring under ``stateway dev``: read and write the app's files, check it and rebuild it.
+
+This exists only in ``stateway dev``. ``stateway serve`` never constructs it, so a deployment
+has no route that edits an app (ADR-0011). It edits the files in the app directory and
+nothing else; the developer reviews and commits the result.
+"""
+
+import asyncio
+import os
+import re
+import tempfile
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from .manifest import LOCK_NAME, load_manifest
+from .release import check_app
+
+__all__ = ["AppFile", "Authoring", "AuthoringError", "Rebuilt"]
+
+_SKILL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_SKILL_FILE = "SKILL.md"
+
+
+class AuthoringError(Exception):
+    """A file request that can't be served. ``code`` is the error the route answers with."""
+
+    def __init__(self, code: Literal["not_found", "not_editable"]) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class AppFile:
+    path: str
+    """Relative to the app directory, with forward slashes."""
+    kind: Literal["manifest", "registry", "skill", "lock"]
+    editable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Rebuilt:
+    release_digest: str
+    restart_for: tuple[str, ...]
+    """Settings the rebuild changed that only a restart of ``stateway dev`` applies."""
+
+
+class Authoring:
+    """The app's files, and a way to rebuild the running release from them."""
+
+    def __init__(
+        self,
+        manifest_path: Path,
+        rebuild: Callable[[bool], Awaitable[Rebuilt]],
+        *,
+        subject: str,
+    ) -> None:
+        self.manifest_path = manifest_path
+        self.subject = subject
+        """The one verified subject that may use the authoring routes."""
+        self._rebuild = rebuild
+        self._building = asyncio.Lock()
+
+    @property
+    def root(self) -> Path:
+        return self.manifest_path.parent
+
+    def _inside(self, relative: Path) -> str | None:
+        """``relative`` as a path under the app directory, or None when it leaves it."""
+        if relative.is_absolute():
+            return None
+        resolved = (self.root / relative).resolve()
+        try:
+            return resolved.relative_to(self.root.resolve()).as_posix()
+        except ValueError:
+            return None
+
+    def _skills_dir(self) -> str | None:
+        try:
+            manifest = load_manifest(self.manifest_path)
+        except OSError, ValueError:
+            return None
+        return self._inside(manifest.skills_dir) if manifest.skills_dir is not None else None
+
+    def files(self) -> list[AppFile]:
+        """The manifest, the registry, each skill and the tool lock. A manifest that doesn't
+        load lists only itself and the lock, so it can be fixed."""
+        found = [AppFile(self.manifest_path.name, "manifest", editable=True)]
+        try:
+            manifest = load_manifest(self.manifest_path)
+        except OSError, ValueError:
+            manifest = None
+        if manifest is not None:
+            registry = self._inside(manifest.registry)
+            if registry is not None and (self.root / registry).is_file():
+                found.append(AppFile(registry, "registry", editable=True))
+            skills = self._inside(manifest.skills_dir) if manifest.skills_dir else None
+            if skills is not None and (self.root / skills).is_dir():
+                for folder in sorted((self.root / skills).iterdir()):
+                    skill = folder / _SKILL_FILE
+                    # A link could point outside the app directory, so it is not listed.
+                    if skill.is_file() and not skill.is_symlink() and not folder.is_symlink():
+                        path = (PurePosixPath(skills) / folder.name / _SKILL_FILE).as_posix()
+                        found.append(AppFile(path, "skill", editable=True))
+        if (self.root / LOCK_NAME).is_file():
+            # The lock is the record of approved tool descriptions. A build rewrites it when
+            # asked to; it is never typed by hand here.
+            found.append(AppFile(LOCK_NAME, "lock", editable=False))
+        return found
+
+    def read(self, path: str) -> str:
+        if path not in {file.path for file in self.files()}:
+            raise AuthoringError("not_found")
+        if (self.root / path).is_symlink() or self._inside(Path(path)) != path:
+            raise AuthoringError("not_found")
+        return (self.root / path).read_text(encoding="utf-8")
+
+    def _new_skill(self, path: str) -> bool:
+        skills = self._skills_dir()
+        parts = PurePosixPath(path).parts
+        return (
+            skills is not None
+            and len(parts) >= 2
+            and parts[-1] == _SKILL_FILE
+            and PurePosixPath(*parts[:-2]).as_posix() == PurePosixPath(skills).as_posix()
+            and _SKILL_NAME.fullmatch(parts[-2]) is not None
+            and len(parts[-2]) <= 64
+        )
+
+    def write(self, path: str, text: str) -> None:
+        """Replace one of the app's files, or add a skill. The file is swapped in whole, so
+        a crash never leaves half of it."""
+        known = {file.path: file for file in self.files()}
+        file = known.get(path)
+        if file is None and not self._new_skill(path):
+            raise AuthoringError("not_found")
+        if file is not None and not file.editable:
+            raise AuthoringError("not_editable")
+        target = self.root / path
+        if target.is_symlink() or self._inside(Path(path)) != path:
+            raise AuthoringError("not_found")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".stateway-")
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write(text)
+            if target.exists():
+                os.chmod(temporary, target.stat().st_mode & 0o777)
+            else:
+                os.chmod(temporary, 0o644)
+            os.replace(temporary, target)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+    def check(self) -> list[str]:
+        """What ``stateway check`` reports for the files as they are now."""
+        return check_app(self.manifest_path)
+
+    async def rebuild(self, *, update_lock: bool) -> Rebuilt:
+        """Build the files into the release ``stateway dev`` serves. One build at a time.
+        Raises :class:`~stateway_service.release.BuildError` and changes nothing when the
+        app can't be built."""
+        async with self._building:
+            return await self._rebuild(update_lock)

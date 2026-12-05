@@ -25,8 +25,9 @@ from stateway_service import (
     hash_token,
     load_config,
 )
+from stateway_service.authoring import Authoring, AuthoringError
 from stateway_service.cli import main
-from stateway_service.dev import prepare_dev
+from stateway_service.dev import CALLER, prepare_dev, rebuild_dev
 from stateway_service.workbench import Workbench, WorkbenchError
 from stateway_skills import SkillBundle
 
@@ -433,3 +434,147 @@ async def test_dev_serves_the_workbench_without_a_token_and_the_api_with_one(
     )
     with pytest.raises(ValueError, match="needs a \\[runs\\] section"):
         load_config(local.config)
+
+
+@pytest.mark.asyncio
+async def test_dev_edits_the_app_files_and_rebuilds_the_running_release(tmp_path: Path) -> None:
+    dev = '\n[dev.servers]\ndocs = "http://127.0.0.1:9000/mcp"\n\n[dev.models.m]\n'
+    dev += 'base_url = "http://127.0.0.1:11434/v1"\nallow_plain_http = true\n'
+    manifest = app(tmp_path / "app", MANIFEST + dev)
+    root = manifest.parent
+    upstream = {"docs": server()}
+    await build_release(manifest, tmp_path / "first", servers=upstream, update_lock=True)
+    state = root / ".stateway" / "dev"
+    local = await prepare_dev(manifest, state, servers=upstream, environ={})
+    service = replace(
+        dependencies(load_config(local.config), local.environ, config_path=local.config),
+        upstreams=upstream,
+        authoring=Authoring(
+            manifest,
+            lambda update_lock: rebuild_dev(
+                manifest, state, servers=upstream, environ={}, update_lock=update_lock
+            ),
+            subject=CALLER,
+        ),
+    )
+    author = {"authorization": f"Bearer {local.caller_token.read_text().strip()}"}
+    approver = {"authorization": f"Bearer {local.approver_token.read_text().strip()}"}
+    web = build_app(service)
+    lock_before = (root / "stateway.lock").read_text()
+    async with web.router.lifespan_context(web):
+        transport = httpx2.ASGITransport(app=web)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            listing = (await http.get("/v1/dev/app", headers=author)).json()
+            assert listing == {
+                "files": [
+                    {"path": "stateway.toml", "kind": "manifest", "editable": True},
+                    {"path": "registry.toml", "kind": "registry", "editable": True},
+                    {"path": "skills/answer/SKILL.md", "kind": "skill", "editable": True},
+                    {"path": "stateway.lock", "kind": "lock", "editable": False},
+                ],
+                "problems": [],
+            }
+            assert (await http.get("/v1/dev/app", headers=approver)).status_code == 403
+            assert (await http.get("/v1/dev/app")).status_code == 401
+            read = await http.get("/v1/dev/app/files/registry.toml", headers=author)
+            assert read.json() == {"path": "registry.toml", "text": REGISTRY}
+
+            # Only the app's own files, and never the lock or anything outside the app.
+            refused = {
+                "stateway.lock": 403,
+                "notes.txt": 404,
+                "../outside.toml": 404,
+                "skills/../../evil/SKILL.md": 404,
+                "skills/Not A Name/SKILL.md": 404,
+                ".stateway/dev/service.toml": 404,
+            }
+            for path, status in refused.items():
+                wrote = await http.put(
+                    f"/v1/dev/app/files/{path}", json={"text": "x"}, headers=author
+                )
+                assert wrote.status_code == status, path
+            unknown = await http.get("/v1/dev/app/files/notes.txt", headers=author)
+            assert unknown.status_code == 404
+            assert (root / "stateway.lock").read_text() == lock_before
+            assert not (tmp_path / "outside.toml").exists() and not (tmp_path / "evil").exists()
+
+            # A file that breaks the app is saved, reported, and can't be built.
+            broken = await http.put(
+                "/v1/dev/app/files/registry.toml",
+                json={"text": REGISTRY.replace('"read_doc", "write_doc"]', '"read_doc", "nope"]')},
+                headers=author,
+            )
+            assert broken.status_code == 200 and broken.json()["problems"]
+            failed = await http.post("/v1/dev/app/build", json={}, headers=author)
+            assert failed.status_code == 422 and failed.json()["error"] == "build_failed"
+            assert failed.json()["problems"]
+            before = (await http.get("/v1/audit/release", headers=author)).json()
+            assert [intent["actions"] for intent in before["agents"][0]["intents"]] == [
+                ["read_doc"],
+                ["read_doc", "write_doc"],
+            ]
+
+            # A fixed file builds, and the running service decides against the new release.
+            both, one = 'actions = ["read_doc", "write_doc"]', 'actions = ["write_doc"]'
+            changed = REGISTRY.replace(both, one)
+            fixed = await http.put(
+                "/v1/dev/app/files/registry.toml", json={"text": changed}, headers=author
+            )
+            assert fixed.json()["problems"] == []
+            added = await http.put(
+                "/v1/dev/app/files/skills/draft/SKILL.md", json={"text": SKILL}, headers=author
+            )
+            assert added.status_code == 200
+            assert {"path": "skills/draft/SKILL.md", "kind": "skill", "editable": True} in (
+                added.json()["files"]
+            )
+            built = await http.post("/v1/dev/app/build", json={}, headers=author)
+            assert built.status_code == 200, built.text
+            assert built.json()["reloaded"] is True and built.json()["restart_for"] == []
+            after = (await http.get("/v1/audit/release", headers=author)).json()
+            assert after["policy_bundle"]["digest"] != before["policy_bundle"]["digest"]
+            assert after["agents"][0]["intents"][1]["actions"] == ["write_doc"]
+            assert f'release_digest = "{built.json()["release_digest"]}"' in (
+                local.config.read_text()
+            )
+
+        # Authoring is for this machine: the same token from another address is refused.
+        remote = httpx2.ASGITransport(app=web, client=("10.0.0.5", 4000))
+        async with httpx2.AsyncClient(transport=remote, base_url="http://127.0.0.1") as http:
+            assert (await http.get("/v1/dev/app", headers=author)).status_code == 403
+            assert (await http.get("/v1/audit/release", headers=author)).status_code == 200
+    service.enforcer.log.close()
+
+    # A service that was not started by `stateway dev` has no authoring routes.
+    serve = replace(dependencies(load_config(local.config), local.environ), upstreams=upstream)
+    web = build_app(serve)
+    async with web.router.lifespan_context(web):
+        transport = httpx2.ASGITransport(app=web)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            assert (await http.get("/v1/dev/app", headers=author)).status_code == 403
+            wrote = await http.put(
+                "/v1/dev/app/files/registry.toml", json={"text": "x"}, headers=author
+            )
+            assert wrote.status_code == 403
+    serve.enforcer.log.close()
+    assert (root / "registry.toml").read_text() == changed
+
+    # The same limits hold below the routes, where no client has tidied the path.
+    files = service.authoring
+    assert files is not None
+    outside = tmp_path / "outside.md"
+    outside.write_text("untouched")
+    (root / "skills" / "linked").mkdir()
+    (root / "skills" / "linked" / "SKILL.md").symlink_to(outside)
+    for path in (
+        "../outside.md",
+        "skills/../../evil/SKILL.md",
+        str(outside),
+        "skills/linked/SKILL.md",
+    ):
+        with pytest.raises(AuthoringError):
+            files.write(path, "x")
+    assert outside.read_text() == "untouched" and not (tmp_path / "evil").exists()
+    with pytest.raises(AuthoringError):
+        files.read("skills/linked/SKILL.md")
+    assert "skills/linked/SKILL.md" not in {file.path for file in files.files()}

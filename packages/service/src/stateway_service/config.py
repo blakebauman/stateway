@@ -288,7 +288,7 @@ class ServiceConfig(BaseModel):
         return self
 
 
-_RELOADED = frozenset(
+RELOADED = frozenset(
     {
         "policy_bundle",
         "policy_bundle_digest",
@@ -596,7 +596,7 @@ def _reloader(path: Path, current: ServiceConfig) -> Callable[[], PolicyState]:
         ignored = sorted(
             name
             for name in ServiceConfig.model_fields
-            if name not in _RELOADED and getattr(config, name) != getattr(current, name)
+            if name not in RELOADED and getattr(config, name) != getattr(current, name)
         )
         if ignored:
             _log.warning("Restart to apply changes to: %s", ", ".join(ignored))

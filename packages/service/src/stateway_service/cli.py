@@ -28,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -36,6 +37,7 @@ import uvicorn
 from stateway_policy import DecisionLogError, cross_verify, verify_decision_log, verify_segments
 
 from .app import build_app
+from .authoring import Authoring
 from .config import (
     ConfigurationError,
     Destination,
@@ -43,7 +45,7 @@ from .config import (
     load_config,
     shipping_destinations,
 )
-from .dev import init_app, prepare_dev
+from .dev import CALLER, init_app, prepare_dev, rebuild_dev
 from .manifest import MANIFEST_NAME
 from .release import BuildError, build_release, check_app
 from .storage import store_from_url
@@ -240,7 +242,20 @@ def _dev(args: argparse.Namespace) -> int:
             prepare_dev(args.manifest, args.dir, port=args.port, workbench=args.workbench)
         )
         config = load_config(local.config)
-        app = build_app(dependencies(config, local.environ, config_path=local.config))
+        service = dependencies(config, local.environ, config_path=local.config)
+        # Authoring exists only here: `stateway serve` has no route that edits an app.
+        authoring = Authoring(
+            args.manifest,
+            lambda update_lock: rebuild_dev(
+                args.manifest,
+                args.dir,
+                port=local.port,
+                workbench=args.workbench,
+                update_lock=update_lock,
+            ),
+            subject=CALLER,
+        )
+        app = build_app(replace(service, authoring=authoring))
     except BuildError as error:
         for problem in error.problems:
             print(f"stateway: {problem}", file=sys.stderr)

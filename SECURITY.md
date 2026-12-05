@@ -30,6 +30,9 @@ stateway puts a policy enforcement point in front of every agent tool call:
   service has loaded, through read-only routes. They can't call tools, start runs or decide
   approvals, and an agent identity can't be a viewer. Decision records name users and
   declared policy inputs, so the role is audit access.
+- **Editing an app.** Only `stateway dev` has routes that write an app's files, for one local
+  token over loopback. They write the manifest, the registry and skills inside the app
+  directory and nothing else. `stateway serve` has no such routes.
 - **Workbench.** When configured, the service serves a browser page from its own origin.
   The page's files need no identity; every request the page makes is verified like any other
   caller's. The page loads nothing from other origins, can't be framed, and keeps run content
