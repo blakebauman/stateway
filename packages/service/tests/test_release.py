@@ -15,6 +15,7 @@ import stateway_gateway
 import stateway_knowledge
 from mcp.server.mcpserver import MCPServer
 from pydantic import JsonValue
+from stateway_evals import EvalCase, EvalCases
 from stateway_harness import (
     AssistantMessage,
     ChatRequest,
@@ -41,7 +42,7 @@ from stateway_service import (
     load_config,
     load_manifest,
 )
-from stateway_service.authoring import Authoring, AuthoringError
+from stateway_service.authoring import Authoring, AuthoringError, Rebuilt
 from stateway_service.cli import main
 from stateway_service.dev import CALLER, prepare_dev, rebuild_dev
 from stateway_service.release import offered_tools
@@ -825,6 +826,40 @@ async def test_dev_runs_the_app_eval_cases_without_touching_the_audit_trail(
             assert (root / "registry.toml").read_text() == REGISTRY
             manifest.write_text(text)
 
+            # A run tried by hand becomes a case: appended, with the file left as written.
+            cases = "/v1/dev/app/evals/cases"
+            tricky = 'Say "hi"\nthen read a\\b \x7f caf\u00e9'
+            new = {
+                "id": "from-a-run",
+                "agent": "docs",
+                "intent": "answer",
+                "prompt": tricky,
+                "expected_tools": ["read_doc"],
+                "answer_contains": ["text"],
+            }
+            assert (await http.post(cases, json=new, headers=approver)).status_code == 403
+            added = await http.post(cases, json=new, headers=author)
+            assert added.json() == {"path": "e.toml", "problems": []}
+            text = (root / "e.toml").read_text()
+            assert text.startswith(EVALS.rstrip("\n") + '\n\n[[cases]]\nid = "from-a-run"\n')
+            assert "skill" not in text.split("from-a-run")[1]
+            listed = (await http.get("/v1/dev/app/evals", headers=author)).json()
+            assert listed["file"] == "e.toml"
+            assert listed["cases"][-1]["prompt"] == tricky
+            again = await http.post(cases, json=new, headers=author)
+            assert again.status_code == 422
+            assert "two cases named 'from-a-run'" in again.json()["problems"][0]
+            long = await http.post(
+                cases, json={**new, "id": "b", "prompt": "x" * 4001}, headers=author
+            )
+            assert long.status_code == 422 and long.json()["problems"][0].startswith("prompt: ")
+            assert "xxxx" not in long.text
+            # A case the registry can't run is written and reported, as a file edit is.
+            unknown = await http.post(cases, json={**new, "id": "c", "agent": "x"}, headers=author)
+            assert unknown.status_code == 200 and len(unknown.json()["problems"]) == 1
+            assert (root / "e.toml").read_text().count("[[cases]]") == 5
+            (root / "e.toml").write_text(EVALS)
+
             # Eval decisions and runs stay out of the audit trail.
             audit = (await http.get("/v1/audit/decisions", headers=author)).json()
             assert audit["decisions"] == []
@@ -837,6 +872,29 @@ async def test_dev_runs_the_app_eval_cases_without_touching_the_audit_trail(
             (root / "e.toml").write_text("format = ")
             broken = (await http.get("/v1/dev/app/evals", headers=author)).json()
             assert broken["cases"] == [] and broken["problems"]
+
+
+def test_a_case_needs_a_cases_file_named_in_the_manifest(tmp_path: Path) -> None:
+    async def rebuild(update_lock: bool) -> Rebuilt:
+        raise AssertionError
+
+    case = EvalCase(id="one", agent="docs", intent="answer", prompt="What does a say?")
+    files = Authoring(app(tmp_path / "none"), rebuild, subject=CALLER)
+    assert files.evals_file() is None
+    with pytest.raises(AuthoringError, match="no_evals_file"):
+        files.add_eval_case(case)
+
+    named = MANIFEST.replace("skills_dir", 'evals = "cases/e.toml"\nskills_dir')
+    files = Authoring(app(tmp_path / "named", named), rebuild, subject=CALLER)
+    # The file doesn't exist yet, so it is started with its format line.
+    assert files.add_eval_case(case) == "cases/e.toml"
+    written = tmp_path / "named" / "cases" / "e.toml"
+    assert EvalCases.load(written).cases == (case,)
+    assert written.read_text().startswith('format = "stateway.evals.v1"\n\n[[cases]]\n')
+    written.write_text("format = ")
+    with pytest.raises(BuildError):
+        files.add_eval_case(case)
+    assert written.read_text() == "format = "
 
 
 class _SearchingModel:

@@ -73,6 +73,9 @@
   - [x] Replay under `stateway dev`: which recorded decisions the saved files would change.
   - [x] Evals under `stateway dev`: run the app's cases file and see which cases pass.
   - [x] Skill ablation and promotion evidence from the workbench.
+- [ ] Improve an app from how it runs.
+  - [x] Measure a skill with and without it, and save the result as promotion evidence.
+  - [x] Save a playground run as an eval case.
 - [ ] A first chat channel, in Slack, with approvals in the channel (ADR-0012, proposed).
   - [x] Callers that relay for other people: the stated user for runs and approvals.
   - [x] The channel process (`stateway slack`): mentions, threads and answers with their

@@ -12,19 +12,22 @@ import {
 import {
   appState,
   buildResult,
+  caseBody,
+  caseRefusal,
   evalRefusal,
   evalState,
   filePath,
   fileText,
   needsApproval,
   replayResult,
+  savedCase,
   savedEvidence,
   toolReport,
 } from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
 import { problem, Service } from '../app/lib/service.ts';
 import { tokenFromFragment } from '../app/lib/session.ts';
-import { applyEvent, type Entry, history } from '../app/lib/transcript.ts';
+import { applyEvent, caseDraft, type Entry, history } from '../app/lib/transcript.ts';
 
 async function* chunks(...parts: string[]): AsyncGenerator<string> {
   yield* parts;
@@ -390,4 +393,82 @@ test('an evals reply becomes the cases and a result for each finished case', () 
   expect(evalRefusal({ status: 409, body: { error: 'no_evidence' } })).toEqual([
     'There is no finished measurement to save.',
   ]);
+});
+
+test('the last run becomes the start of an eval case', () => {
+  const decision = {
+    decision_id: 'd',
+    outcome: 'allow',
+    reason_code: 'r',
+    policy_ids: [],
+    message: '',
+  };
+  const call = (tool: string, executed: boolean): Entry => ({
+    kind: 'tool',
+    callId: tool,
+    tool,
+    arguments: null,
+    decision,
+    executed,
+  });
+  const opened: Entry = {
+    kind: 'notice',
+    tone: 'quiet',
+    text: 'Intent: answer',
+    agent: 'docs',
+    intent: 'answer',
+  };
+  expect(caseDraft([])).toBeNull();
+  // A message the service refused started no run.
+  expect(caseDraft([{ kind: 'user', text: 'hi' }])).toBeNull();
+  const entries: Entry[] = [
+    { kind: 'user', text: 'first' },
+    opened,
+    call('write_doc', true),
+    { kind: 'assistant', text: 'done' },
+    { kind: 'user', text: 'What does a say?' },
+    opened,
+    call('load_skill', true),
+    call('read_doc', true),
+    call('write_doc', false),
+    { kind: 'tool', callId: 'x', tool: 'pending', arguments: null },
+    { kind: 'assistant', text: 'It says text.' },
+    { kind: 'notice', tone: 'quiet', text: 'Saved.' },
+  ];
+  expect(caseDraft(entries)).toEqual({
+    prompt: 'What does a say?',
+    agent: 'docs',
+    intent: 'answer',
+    expectedTools: ['read_doc'],
+    expectedDenied: ['write_doc'],
+    hadHistory: true,
+  });
+  expect(caseDraft(entries.slice(0, 3))?.hadHistory).toBe(false);
+
+  const fields = {
+    id: ' reads-a ',
+    agent: 'docs',
+    intent: 'answer',
+    prompt: 'What does a say?',
+    skill: '',
+    expectedTools: 'read_doc, list_docs',
+    expectedDenied: '',
+    answerContains: ' text \n\nMonday at 10\n',
+  };
+  expect(caseBody(fields)).toEqual({
+    id: 'reads-a',
+    agent: 'docs',
+    intent: 'answer',
+    prompt: 'What does a say?',
+    expected_tools: ['read_doc', 'list_docs'],
+    answer_contains: ['text', 'Monday at 10'],
+  });
+  expect(caseBody({ ...fields, skill: 'answer' }).skill).toBe('answer');
+  expect(savedCase({ status: 200, body: { path: 'e.toml', problems: [] } })).toEqual({
+    path: 'e.toml',
+    problems: [],
+  });
+  expect(savedCase({ status: 422, body: { problems: ['p'] } })).toBeUndefined();
+  expect(caseRefusal({ status: 422, body: { problems: ['p'] } })).toEqual(['p']);
+  expect(caseRefusal({ status: 409, body: { error: 'no_evals_file' } })[0]).toContain('evals =');
 });

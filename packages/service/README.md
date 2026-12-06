@@ -18,9 +18,10 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/audit/runs/{run_id}` | viewer | One run's trace events, in order |
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
 | `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
-| `GET /v1/dev/app/evals` | local author | Under `stateway dev` only: the app's eval cases, why the build can't run them if it can't, and the current or last eval job. |
+| `GET /v1/dev/app/evals` | local author | Under `stateway dev` only: the app's eval cases, the cases `file` the manifest names, why the build can't run them if it can't, and the current or last eval job. |
 | `POST /v1/dev/app/evals` | local author | Start an eval job: every case, `repeat` times (1 to 10), optionally for one `agent`. With `skill`, measure that skill instead: run the cases that name it with the skill and without it. One job at a time; `409 evals_running` otherwise. |
 | `POST /v1/dev/app/evals/cancel` | local author | Stop the running eval job. |
+| `POST /v1/dev/app/evals/cases` | local author | Append one case to the cases file. The body is the case's fields. Answers with the `path` and the check's problems. `409 no_evals_file` when the manifest names no file; `422` with `problems` when the case is invalid or its id is taken. |
 | `POST /v1/dev/app/evals/evidence` | local author | Write the last job's evidence for `skill` to a file in the app directory. Answers with the `path` and whether the manifest names it (`in_manifest`). `409 no_evidence` when the last job didn't finish measuring that skill. |
 | `POST /v1/dev/app/replay` | local author | Under `stateway dev` only: decide the newest 5,000 recorded requests again under the policy the registry on disk compiles to. Returns the counts and each decision whose outcome would change. Writes nothing. |
 | `GET /v1/dev/app/tools` | local author | Under `stateway dev` only: what each server offers now, with each tool's description and its state against the manifest and the lock (`approved`, `changed`, `unapproved` or `available`), plus enabled tools a server doesn't offer |
@@ -323,6 +324,14 @@ route that edits an app.
     aren't traced, so neither appears under Decisions or Runs.
   - One run may take five minutes; after that its case fails and the job goes on.
   - The result is held in memory: per case, how many runs passed and the grader's reasons.
+- **Cases from runs.** In the playground, "Save as eval case" keeps the last run as a case:
+  the message you sent, the run's agent and intent, and the tools that ran and were denied
+  as a starting point for what the agent should do.
+  - The case is appended to the cases file; what is already there is left as written.
+  - A case holds one message and no history, so a run that followed earlier messages may
+    go differently as a case.
+  - This writes the message to a file in the app directory, on your request. The service
+    keeps no other copy.
 - **Measuring a skill.** A job started with `skill` runs the cases that name that skill
   twice: with the skill, and with the skill taken away from the agent. It ends with the
   comparison and the evidence a promotion above `domain` needs.
@@ -352,7 +361,7 @@ and says so when the person's access doesn't include it:
 
 | Page | Role | What it does |
 |---|---|---|
-| Playground | caller | Try an agent under an intent and see the policy decision for each tool call |
+| Playground | caller | Try an agent under an intent and see the policy decision for each tool call. Under `stateway dev`, save the last run as an eval case |
 | Approvals | approver | See the calls waiting for a person, and approve or deny each with a reason |
 | Decisions | viewer | Recent decision records, with the policies, inputs and approval behind each |
 | Runs | viewer | Recent runs from the trace log, with each run's model calls, tool calls and decisions in order |

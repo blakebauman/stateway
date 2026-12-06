@@ -920,8 +920,35 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                 ],
                 "problems": problems,
                 "job": job.body() if job is not None else None,
+                "file": await asyncio.to_thread(authoring.evals_file),
             }
         )
+
+    async def dev_add_eval_case(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            case = EvalCase.model_validate_json(await request.body())
+        except ValidationError as error:
+            # Only where and why: the body holds a prompt.
+            problems = [
+                f"{'.'.join(str(part) for part in issue['loc']) or 'case'}: {issue['msg']}"
+                for issue in error.errors(include_input=False, include_url=False)
+            ]
+            return JSONResponse({"error": "invalid_request", "problems": problems}, status_code=422)
+        try:
+            path = await asyncio.to_thread(authoring.add_eval_case, case)
+        except AuthoringError as error:
+            return JSONResponse({"error": error.code}, status_code=409)
+        except BuildError as error:
+            return JSONResponse(
+                {"error": "invalid_app", "problems": list(error.problems)}, status_code=422
+            )
+        except OSError:
+            return JSONResponse({"error": "write_failed"}, status_code=500)
+        problems = await asyncio.to_thread(authoring.check)
+        return JSONResponse({"path": path, "problems": problems})
 
     async def dev_start_evals(request: Request) -> Response:
         authoring = _authoring(request)
@@ -1429,6 +1456,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/dev/app/evals", dev_evals, methods=["GET"]),
             Route("/v1/dev/app/evals", dev_start_evals, methods=["POST"]),
             Route("/v1/dev/app/evals/cancel", dev_cancel_evals, methods=["POST"]),
+            Route("/v1/dev/app/evals/cases", dev_add_eval_case, methods=["POST"]),
             Route("/v1/dev/app/evals/evidence", dev_save_evidence, methods=["POST"]),
             Route("/v1/dev/app/replay", dev_replay, methods=["POST"]),
             Route("/v1/dev/app/tools", dev_tools, methods=["GET"]),
