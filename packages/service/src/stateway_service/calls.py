@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from mcp import types
 from pydantic import JsonValue
 from stateway_gateway import Gateway
+from stateway_knowledge import present
 from stateway_policy import SKILL_TOOL, DecisionLogError, DecisionRequest, Enforcer
 from stateway_skills import SkillBundle, SkillError
 from stateway_telemetry import ToolCallTraced, TraceRecorder, safe_identifier
@@ -208,8 +209,15 @@ class ToolCalls:
         if enforcement.allowed and skill_call and skills is not None:
             text, is_error = _skill_body(skills, arguments.get("skill"))
         elif enforcement.allowed:
-            outcome = await gateway.call(agent, tool, arguments)
+            outcome = await gateway.call(agent, tool, arguments, user=context.on_behalf_of)
             text, is_error = outcome.text, outcome.is_error
+            if entry is not None and entry.knowledge is not None and not is_error:
+                try:
+                    text = present(entry.knowledge, text)
+                except ValueError:
+                    # Not the knowledge format, or cut short: nothing of it reaches the model.
+                    text = f"The {entry.knowledge} source did not answer in the knowledge format"
+                    is_error = True
         if context.trace:
             self._telemetry.emit(
                 ToolCallTraced(

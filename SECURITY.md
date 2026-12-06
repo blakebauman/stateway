@@ -76,6 +76,13 @@ stateway puts a policy enforcement point in front of every agent tool call:
   `stateway slack` are Slack messages, kept for as long as the workspace's retention says.
   stateway itself still stores none of it. A thread's earlier messages, from anyone in it,
   become the history of the next run in that thread.
+- **A server with `passes_user` learns who each call is for, and trusts its caller.** The
+  service sends the verified user in the call's MCP `_meta`; a model can't write it. The
+  server can't tell stateway from anyone else who reaches it, so it must accept calls only
+  from the service.
+- **Retrieved passages are content someone else wrote.** The service shows a knowledge
+  source's passages to the agent as quoted documents. A document can still carry
+  instructions aimed at the model; policy decides every call the agent makes afterwards.
 - **A hosted run's caller chooses its intent.** The calling application names the intent when
   it starts a run, and it is fixed for that run. Grant `[callers]` only to applications you
   trust to choose it.

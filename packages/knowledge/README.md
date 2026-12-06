@@ -35,6 +35,25 @@ name = "search_handbook"
 Then list `search_handbook` in the `actions` of the intents that may search it, and run
 `stateway build --update-lock` to approve its description.
 
+Name it as a knowledge source, and let its server know who is asking:
+
+```toml
+# stateway.toml
+[servers.handbook]
+owner = "people-team"
+tools = ["search_handbook"]
+passes_user = true
+
+[knowledge.handbook]
+tool = "search_handbook"
+```
+
+- **`[knowledge.<name>]`.** The service checks the tool's reply against the format and
+  shows the agent each passage under its `id`, marked as quoted documents, within a budget
+  of 10 passages and 12,000 characters. A reply in any other shape becomes an error result.
+- **`passes_user`.** The service sends the verified user the run acts for with every call
+  to that server. It is off by default. The embedded harness does not send it yet.
+
 - **Files.** `.md`, `.markdown` and `.txt` files under the folder, up to 1 MiB each and
   5,000 files. Hidden files and links are skipped, so the source can't read outside its
   folder.
@@ -61,8 +80,8 @@ users = ["*@hr.example.com", "lead@example.com"]
   no rule are shown to everyone.
 - The user is the verified person the run acts for, read from the call's `_meta` under
   `stateway/on-behalf-of`. A call that names no user sees only unrestricted files.
-- The stateway gateway does not send the user yet (`passes_user`, next on the roadmap).
-  Until it does, files under a rule are hidden from every agent.
+- The server must be listed with `passes_user = true`; otherwise it is told nothing and
+  files under a rule stay hidden.
 - If `access.toml` can't be read, every file is hidden until it is fixed.
 
 The source believes whoever calls it about who the user is. Bind it to loopback or a private

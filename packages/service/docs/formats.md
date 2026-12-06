@@ -16,7 +16,8 @@ TOML, kept in Git with the app. Unknown keys are refused.
 | `skills_dir` | The directory holding one folder per skill |
 | `evals` | Optional path to the app's eval cases ([`stateway.evals.v1`](../../evals/docs/formats.md)) |
 | `[skills.<name>]` | How a skill enters the bundle: `tier`, `approved_by`, `promoted_at`, and an `evidence` file for tiers above `domain` |
-| `[servers.<name>]` | An upstream MCP server: its `owner` and the `tools` to enable from it. Other tools it offers stay disabled. |
+| `[servers.<name>]` | An upstream MCP server: its `owner` and the `tools` to enable from it. Other tools it offers stay disabled. `passes_user = true` tells the server the verified user each call is for, in the call's MCP `_meta` under `stateway/on-behalf-of`. |
+| `[knowledge.<name>]` | A knowledge source: the enabled `tool` that searches it. Its replies must be [`stateway.knowledge.v1`](../../knowledge/docs/formats.md) and reach the agent as cited passages. |
 | `[[intent_rules]]` | For one `agent`, the `rules` (intent and patterns) for choosing a session intent |
 | `[dev]` | Local `servers` addresses, `models` endpoints and `port`. Never used by a deployment. |
 

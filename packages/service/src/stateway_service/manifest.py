@@ -66,6 +66,15 @@ class ServerSpec(_Model):
     """Who approves this server's tools and their description changes."""
     tools: tuple[str, ...] = Field(min_length=1)
     """The tools to enable from this server. Everything else it offers stays disabled."""
+    passes_user: bool = False
+    """Tell this server the verified user each call is for, in the call's ``_meta``."""
+
+
+class KnowledgeSpec(_Model):
+    """A knowledge source, by name (ADR-0013)."""
+
+    tool: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
+    """The enabled tool that searches it. It answers in ``stateway.knowledge.v1``."""
 
 
 class AgentIntentRules(_Model):
@@ -100,6 +109,7 @@ class AppManifest(_Model):
     """The eval cases file (``stateway.evals.v1``), relative to the manifest."""
     skills: dict[_Name, SkillPromotion] = Field(default_factory=dict)
     servers: dict[_Name, ServerSpec] = Field(default_factory=dict)
+    knowledge: dict[_Name, KnowledgeSpec] = Field(default_factory=dict)
     intent_rules: tuple[AgentIntentRules, ...] = ()
     dev: DevConfig = DevConfig()
 
@@ -113,6 +123,17 @@ class AppManifest(_Model):
                 if tool in seen:
                     raise ValueError(f"Tool {tool!r} is listed under {seen[tool]!r} and {server!r}")
                 seen[tool] = server
+        searched: dict[str, str] = {}
+        for source, named in self.knowledge.items():
+            if named.tool not in seen:
+                raise ValueError(
+                    f"Knowledge source {source!r} names tool {named.tool!r}, which no server lists"
+                )
+            if named.tool in searched:
+                raise ValueError(
+                    f"Tool {named.tool!r} searches both {searched[named.tool]!r} and {source!r}"
+                )
+            searched[named.tool] = source
         agents = [entry.agent for entry in self.intent_rules]
         if len(agents) != len(set(agents)):
             raise ValueError("intent_rules lists an agent twice")
