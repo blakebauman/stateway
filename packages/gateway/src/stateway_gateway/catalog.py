@@ -56,6 +56,10 @@ class CatalogEntry(BaseModel):
     approved_digest: str | None = None
     owner: str | None = None
     policy_inputs: dict[str, PolicyInputType] = Field(default_factory=dict)
+    passes_user: bool = False
+    """Send the verified user the call is for to the tool's server, in the call's ``_meta``."""
+    knowledge: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,63}$")
+    """The knowledge source this tool searches, when it is one."""
 
     @property
     def name(self) -> str:
@@ -142,10 +146,17 @@ class ToolCatalog:
         return entry
 
     def enable(
-        self, name: str, *, owner: str, policy_inputs: dict[str, PolicyInputType]
+        self,
+        name: str,
+        *,
+        owner: str,
+        policy_inputs: dict[str, PolicyInputType],
+        passes_user: bool = False,
+        knowledge: str | None = None,
     ) -> CatalogEntry:
         """Enable a tool and approve its current description. The owner declares which
-        argument fields are policy inputs."""
+        argument fields are policy inputs, whether its server is told the verified user,
+        and the knowledge source it searches, if any."""
         entry = self._require(name)
         properties = entry.descriptor.input_schema.get("properties", {})
         if not isinstance(properties, dict) or (unknown := set(policy_inputs) - set(properties)):
@@ -156,6 +167,8 @@ class ToolCatalog:
                 "approved_digest": entry.digest,
                 "owner": owner,
                 "policy_inputs": policy_inputs,
+                "passes_user": passes_user,
+                "knowledge": knowledge,
             }
         )
         self._entries[name] = updated

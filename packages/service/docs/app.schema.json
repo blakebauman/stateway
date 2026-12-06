@@ -107,6 +107,22 @@
       "title": "IntentRule",
       "type": "object"
     },
+    "KnowledgeSpec": {
+      "additionalProperties": false,
+      "description": "A knowledge source, by name (ADR-0013).",
+      "properties": {
+        "tool": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "KnowledgeSpec",
+      "type": "object"
+    },
     "ServerSpec": {
       "additionalProperties": false,
       "description": "An upstream MCP server, by name. Its address belongs to the deployment.",
@@ -116,6 +132,11 @@
           "minLength": 1,
           "title": "Owner",
           "type": "string"
+        },
+        "passes_user": {
+          "default": false,
+          "title": "Passes User",
+          "type": "boolean"
         },
         "tools": {
           "items": {
@@ -222,6 +243,16 @@
       },
       "title": "Intent Rules",
       "type": "array"
+    },
+    "knowledge": {
+      "additionalProperties": {
+        "$ref": "#/$defs/KnowledgeSpec"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/_Name"
+      },
+      "title": "Knowledge",
+      "type": "object"
     },
     "name": {
       "pattern": "^[a-z][a-z0-9-]{0,63}$",

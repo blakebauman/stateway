@@ -6,8 +6,9 @@ from pathlib import Path
 
 import jsonschema
 import pytest
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from stateway_gateway import (
+    USER_META,
     CatalogError,
     Gateway,
     GatewayDenied,
@@ -111,6 +112,40 @@ async def test_calls_flow_only_for_visible_allowlisted_tools() -> None:
         with pytest.raises(GatewayDenied) as hidden:
             await gateway.call("other-agent", "read_doc", {"path": "a.md"})
         assert hidden.value.code == "not_allowlisted"
+
+
+@pytest.mark.asyncio
+async def test_a_server_is_told_the_user_only_when_its_tool_says_so() -> None:
+    upstream = MCPServer("people")
+
+    @upstream.tool()
+    def whoami(ctx: Context) -> str:
+        meta = ctx.request_context.meta or {}
+        return str(meta.get(USER_META, "nobody"))
+
+    @upstream.tool()
+    def whoami_quiet(ctx: Context) -> str:
+        meta = ctx.request_context.meta or {}
+        return str(meta.get(USER_META, "nobody"))
+
+    async with McpClientConnection(upstream) as connection:
+        catalog = ToolCatalog()
+        catalog.discover("people", await connection.list_tools())
+        told = catalog.enable("whoami", owner="o", policy_inputs={}, passes_user=True)
+        catalog.enable("whoami_quiet", owner="o", policy_inputs={}, knowledge="people")
+        assert (told.passes_user, told.knowledge) == (True, None)
+        gateway = Gateway(
+            catalog,
+            allowlists={"a": frozenset({"whoami", "whoami_quiet"})},
+            connections={"people": connection},
+        )
+        assert (await gateway.call("a", "whoami", {}, user="dana@example.com")).text == (
+            "dana@example.com"
+        )
+        assert (await gateway.call("a", "whoami", {})).text == "nobody"
+        assert (await gateway.call("a", "whoami_quiet", {}, user="dana@example.com")).text == (
+            "nobody"
+        )
 
 
 def test_a_rejected_listing_leaves_the_catalog_unchanged() -> None:

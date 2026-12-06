@@ -363,8 +363,15 @@ def _assemble(
             )
     inputs = {tool.name: dict(tool.inputs) for tool in registry.tools}
     try:
+        searches = {spec.tool: name for name, spec in manifest.knowledge.items()}
         for tool, locked in current.items():
-            catalog.enable(tool, owner=locked.owner, policy_inputs=inputs[tool])
+            catalog.enable(
+                tool,
+                owner=locked.owner,
+                policy_inputs=inputs[tool],
+                passes_user=manifest.servers[locked.server].passes_user,
+                knowledge=searches.get(tool),
+            )
     except CatalogError as error:
         raise BuildError([str(error)]) from None
 

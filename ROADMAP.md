@@ -83,7 +83,7 @@
   proposed).
   - [x] The result format and a first source: keyword search over a folder of files
     (`stateway knowledge serve`).
-  - [ ] `passes_user` on a server and the `[knowledge]` table in the manifest.
+  - [x] `passes_user` on a server and the `[knowledge]` table in the manifest.
   - [ ] Knowledge in the example app and the workbench.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP
