@@ -77,7 +77,7 @@
   - [x] Callers that relay for other people: the stated user for runs and approvals.
   - [x] The channel process (`stateway slack`): mentions, threads and answers with their
     decisions.
-  - [ ] Choosing an intent in the thread.
+  - [x] Choosing an intent in the thread.
   - [ ] Approvals in the thread.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.

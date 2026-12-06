@@ -1864,6 +1864,9 @@ class _Workspace:
     ) -> None:
         self.posts.append((text, blocks))
 
+    def update(self, channel: str, ts: str, text: str, blocks: Sequence[Mapping[str, Any]]) -> None:
+        raise AssertionError("nothing to update")
+
 
 @pytest.mark.asyncio
 async def test_the_slack_channel_runs_an_agent_for_the_person_who_asked(tmp_path: Path) -> None:
