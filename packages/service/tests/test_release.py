@@ -818,6 +818,8 @@ async def test_a_knowledge_source_answers_for_the_user_in_cited_passages(tmp_pat
         with pytest.raises(ValueError):
             load_manifest(app(tmp_path / "broken", MANIFEST + broken + dev, registry))
 
+    listed: dict[str, list[dict[str, Any]]] = {}
+
     async def events(manifest_text: str, name: str, prompt: str) -> list[dict[str, Any]]:
         manifest = app(tmp_path / name, manifest_text + dev, registry)
         upstream = {"docs": server(), "handbook": build_folder_server("handbook", documents)}
@@ -844,6 +846,7 @@ async def test_a_knowledge_source_answers_for_the_user_in_cited_passages(tmp_pat
                 started = await http.post("/v1/runs", json=body)
                 assert started.status_code == 202
                 stream = await http.get(f"/v1/runs/{started.json()['run_id']}/events")
+                listed[name] = (await http.get("/v1/audit/release")).json()["knowledge"]
         return [
             json.loads(line[5:]) for line in stream.text.splitlines() if line.startswith("data:")
         ]
@@ -859,6 +862,16 @@ async def test_a_knowledge_source_answers_for_the_user_in_cited_passages(tmp_pat
     assert "[oncall.md#1] On-call\nThe rotation changes every Monday." in text
     assert "[hr/pay.md#1] Pay" in text and '"results"' not in text
     assert stateway_gateway.USER_META == stateway_knowledge.USER_META
+    # The release view names the source, for the workbench.
+    assert listed["passes"] == [
+        {
+            "source": "handbook",
+            "tool": "search_handbook",
+            "server": "handbook",
+            "passes_user": True,
+            "usable": True,
+        }
+    ]
 
     # Without passes_user the server learns nothing, and the restricted file stays hidden.
     quiet = MANIFEST + KNOWLEDGE.replace("passes_user = true\n", "")

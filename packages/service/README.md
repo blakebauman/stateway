@@ -13,7 +13,7 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/approvals` | approver | Pending escalations: decision ID, agent, tool, intent, reasons and declared policy inputs |
 | `POST /v1/approvals/{decision_id}` | approver | Body `{"approved": true, "reason": "..."}`. Resolves a pending escalation once; returns 409 if it is no longer pending, and 403 `self_approval` if the approver is the user the agent acts for. |
 | `GET /v1/audit/decisions` | viewer | Recent decision records from the local log, newest first. Query: `limit` (1 to 200, default 50) and `before`, a sequence number. The reply's `before` is where to continue for older records, or `null` when the local log has no more. |
-| `GET /v1/audit/release` | viewer | What is loaded: the policy bundle's version and digest, the skills digest, the registered agents with their intents, and the catalog's tools with whether each is approved or revoked |
+| `GET /v1/audit/release` | viewer | What is loaded: the policy bundle's version and digest, the skills digest, the registered agents with their intents, the catalog's tools with whether each is approved or revoked, and the knowledge sources |
 | `GET /v1/audit/runs` | viewer | Recent runs summarized from the trace log, newest first: agent, intent, model calls, tool calls, denials, tokens and how the run ended. Query: `limit` (1 to 200, default 50). 404 `traces_not_configured` without `trace_log`. |
 | `GET /v1/audit/runs/{run_id}` | viewer | One run's trace events, in order |
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |

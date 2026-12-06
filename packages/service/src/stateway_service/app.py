@@ -785,6 +785,17 @@ def build_app(deps: ServiceDependencies) -> Starlette:
                     }
                     for entry in gateway.catalog.entries()
                 ],
+                "knowledge": [
+                    {
+                        "source": entry.knowledge,
+                        "tool": entry.name,
+                        "server": entry.server,
+                        "passes_user": entry.passes_user,
+                        "usable": entry.usable and entry.name not in revoked.tools,
+                    }
+                    for entry in gateway.catalog.entries()
+                    if entry.knowledge is not None
+                ],
             }
         )
 

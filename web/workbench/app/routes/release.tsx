@@ -91,6 +91,38 @@ export default function Loaded() {
               </TableBody>
             </Table>
           </div>
+          {loaded.knowledge.length > 0 && (
+            <div className="rounded-2xl border border-border">
+              <Table caption="Knowledge sources" scroll>
+                <TableHead>
+                  <Tr>
+                    <Th>Source</Th>
+                    <Th>Searched with</Th>
+                    <Th>Server</Th>
+                    <Th>Told who is asking</Th>
+                    <Th>State</Th>
+                  </Tr>
+                </TableHead>
+                <TableBody>
+                  {loaded.knowledge.map((source) => (
+                    <Tr key={source.tool}>
+                      <Td className="font-mono text-xs">{source.source}</Td>
+                      <Td className="font-mono text-xs">{source.tool}</Td>
+                      <Td className="font-mono text-xs">{source.server}</Td>
+                      <Td>{source.passes_user ? 'yes' : 'no'}</Td>
+                      <Td>
+                        {source.usable ? (
+                          <Badge variant="secondary">searchable</Badge>
+                        ) : (
+                          <Badge variant="outline">not searchable</Badge>
+                        )}
+                      </Td>
+                    </Tr>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
           <div className="rounded-2xl border border-border">
             <Table caption="Tools" scroll>
               <TableHead>
