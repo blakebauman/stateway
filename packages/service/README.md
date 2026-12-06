@@ -383,6 +383,7 @@ run_timeout_seconds = 600  # approvals included
 [callers."user:dana@example.com"]
 agents = ["docs-assistant"]
 tool_content = false       # true also sends tool arguments and results in events
+relays_users = false       # true for a channel that states the user of each request
 
 [models."stateway-example-model"]   # the model ID pinned in the agent record
 base_url = "https://models.example/v1"
@@ -396,6 +397,19 @@ api_key_env = "MODEL_API_KEY"       # the name of the variable, never the key
   an RFC 8693 `act` claim, the run acts for the token's subject and `act.sub` is the caller.
   The body can't name a user. The user is recorded in each decision as `on_behalf_of`, and
   the intent's delegation rules apply.
+- **Channels.** A caller with `relays_users = true` relays for other people, as a chat
+  channel does ([ADR-0012](../../docs/architecture/adr/0012-chat-channel.md)).
+  - It sends the person in a `stateway-on-behalf-of` header on every request: up to 256
+    printable characters with no spaces, such as an email address. A request without it
+    gets `400 relayed_user_required`.
+  - A run it starts acts for that person, and only requests naming the same person can
+    read or cancel it.
+  - On the approval routes the stated person is the approver. They must be listed in
+    `[approvers]`, and they can't decide a call made for themselves.
+  - The service takes the caller's word for who the person is. Guard its credential like
+    an identity provider's signing key.
+  - Any other caller that sends the header, and a relaying caller whose token already
+    names a user, gets `403 relay_not_allowed`.
 - **Intent.** The body names one of the agent's intents, and the service holds it for the
   whole run. With `[auth] intent_claim`, a caller's token may bind the intent; a body naming
   another gets `403 intent_mismatch`. When the body names none and the agent has intent
