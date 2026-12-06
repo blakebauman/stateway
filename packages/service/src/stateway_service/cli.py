@@ -20,8 +20,10 @@ read, so they can run while the service is writing.
 
 import argparse
 import asyncio
+import importlib
 import ipaddress
 import json
+import logging
 import os
 import sys
 import urllib.error
@@ -110,7 +112,11 @@ def main(argv: list[str] | None = None) -> int:
         action = actions.add_parser(verb, help=f"{verb.capitalize()} a pending approval")
         action.add_argument("decision_id")
         action.add_argument("--reason", required=True)
+    slack = commands.add_parser("slack", help="Run the Slack channel against a service")
+    slack.add_argument("--config", type=Path, required=True, help="channels.toml")
     args = parser.parse_args(argv)
+    if args.command == "slack":
+        return _slack(args)
     if args.command == "approvals":
         return _approvals(args)
     if args.command == "init":
@@ -126,6 +132,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "verify-segments":
         return _run(lambda: _verify_segments(args))
     return _serve(args)
+
+
+def _slack(args: argparse.Namespace) -> int:
+    """Run the Slack channel. It is a client of the service and a separate distribution, so
+    a service image without ``stateway-channels`` has no chat code in it."""
+    try:
+        channels = importlib.import_module("stateway_channels")
+    except ImportError:
+        print("stateway slack needs the stateway-channels distribution", file=sys.stderr)
+        return 2
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        config = channels.load_channels(args.config)
+        asyncio.run(channels.run_slack(config, os.environ))
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"stateway slack: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _approvals(args: argparse.Namespace) -> int:

@@ -75,7 +75,8 @@
   - [ ] Skill ablation and promotion evidence from the workbench.
 - [ ] A first chat channel, in Slack, with approvals in the channel (ADR-0012, proposed).
   - [x] Callers that relay for other people: the stated user for runs and approvals.
-  - [ ] The channel process: mentions, threads and answers with their decisions.
+  - [x] The channel process (`stateway slack`): mentions, threads and answers with their
+    decisions.
   - [ ] Choosing an intent in the thread.
   - [ ] Approvals in the thread.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
