@@ -34,9 +34,12 @@ import {
 import { ArrowUp, MessageCircleQuestion, Square, Wrench } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Markdown } from '../components/markdown.tsx';
+import { SaveCase } from '../components/save-case.tsx';
+import { evalState } from '../lib/authoring.ts';
 import { type IntentCandidate, RunsClient } from '../lib/runs.ts';
+import { Service } from '../lib/service.ts';
 import { sessionToken } from '../lib/session.ts';
-import { applyEvent, type Entry, history } from '../lib/transcript.ts';
+import { applyEvent, caseDraft, type Entry, history } from '../lib/transcript.ts';
 
 interface Pending {
   input: string;
@@ -69,10 +72,22 @@ export default function Playground() {
   const [starting, setStarting] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const service = useMemo(() => new Service({ token: sessionToken() }), []);
+  // Only `stateway dev` can write a case, and only it answers this route.
+  const [authoring, setAuthoring] = useState(false);
+  const [saving, setSaving] = useState(false);
   const agentId = useId();
   const intentId = useId();
 
   useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => {
+    const controller = new AbortController();
+    service
+      .get('/v1/dev/app/evals', controller.signal)
+      .then((reply) => setAuthoring(evalState(reply) !== undefined))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [service]);
 
   const notice = (tone: 'quiet' | 'bad', message: string) =>
     setEntries((now) => [...now, { kind: 'notice', tone, text: message }]);
@@ -127,6 +142,7 @@ export default function Playground() {
   };
   const last = entries.at(-1);
   const waiting = busy && last?.kind !== 'assistant';
+  const draft = authoring && !busy && pending === null ? caseDraft(entries) : null;
 
   return (
     <section
@@ -160,6 +176,16 @@ export default function Playground() {
         <Badge variant={running === null ? 'outline' : 'secondary'}>
           {running === null ? 'Idle' : 'Running'}
         </Badge>
+        {authoring && (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={draft === null}
+            onClick={() => setSaving(true)}
+          >
+            Save as eval case
+          </Button>
+        )}
         <Button
           size="xs"
           variant="outline"
@@ -218,6 +244,17 @@ export default function Playground() {
           <MessageScrollerButton />
         </MessageScroller>
       </MessageScrollerProvider>
+      {saving && draft !== null && (
+        <SaveCase
+          service={service}
+          draft={draft}
+          onClose={() => setSaving(false)}
+          onSaved={(message) => {
+            setSaving(false);
+            notice('quiet', message);
+          }}
+        />
+      )}
       <form
         className="border-border border-t p-3"
         onSubmit={(e) => {

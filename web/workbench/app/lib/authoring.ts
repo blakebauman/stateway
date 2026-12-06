@@ -240,6 +240,8 @@ export interface EvalState {
   /** Why the build in force can't run the cases. */
   problems: string[];
   job: EvalJob | null;
+  /** The cases file the manifest names, or null when it names none. */
+  file: string | null;
 }
 
 const JOB_STATES = ['running', 'completed', 'failed', 'cancelled'];
@@ -289,7 +291,12 @@ export function evalState(reply: Reply): EvalState | undefined {
       prompt: typeof item.prompt === 'string' ? item.prompt : '',
     });
   }
-  return { cases, problems: strings(fields.problems), job: evalJob(fields.job) };
+  return {
+    cases,
+    problems: strings(fields.problems),
+    job: evalJob(fields.job),
+    file: typeof fields.file === 'string' ? fields.file : null,
+  };
 }
 
 /** Where saved evidence went, and whether the manifest names that file. */
@@ -297,6 +304,57 @@ export function savedEvidence(reply: Reply): { path: string; inManifest: boolean
   const fields = record(reply.body);
   if (reply.status !== 200 || typeof fields.path !== 'string') return undefined;
   return { path: fields.path, inManifest: fields.in_manifest === true };
+}
+
+/** A new eval case, as the service takes it. Lists that are empty are left out. */
+export function caseBody(fields: {
+  id: string;
+  agent: string;
+  intent: string;
+  prompt: string;
+  skill: string;
+  expectedTools: string;
+  expectedDenied: string;
+  answerContains: string;
+}): Record<string, unknown> {
+  const names = (text: string) => text.split(/[\s,]+/).filter((name) => name !== '');
+  const lines = (text: string) =>
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line !== '');
+  const lists = {
+    expected_tools: names(fields.expectedTools),
+    expected_denied: names(fields.expectedDenied),
+    answer_contains: lines(fields.answerContains),
+  };
+  return {
+    id: fields.id.trim(),
+    agent: fields.agent.trim(),
+    intent: fields.intent.trim(),
+    prompt: fields.prompt,
+    ...(fields.skill.trim() === '' ? {} : { skill: fields.skill.trim() }),
+    ...Object.fromEntries(Object.entries(lists).filter(([, list]) => list.length > 0)),
+  };
+}
+
+/** Where a new case was written, with what the check reports afterwards. */
+export function savedCase(reply: Reply): { path: string; problems: string[] } | undefined {
+  const fields = record(reply.body);
+  if (reply.status !== 200 || typeof fields.path !== 'string') return undefined;
+  return { path: fields.path, problems: strings(fields.problems) };
+}
+
+/** Why a case was not written, in words for the page. */
+export function caseRefusal(reply: Reply): string[] {
+  const fields = record(reply.body);
+  const problems = strings(fields.problems);
+  if (problems.length > 0) return problems;
+  if (fields.error === 'no_evals_file') {
+    return ['The manifest names no cases file. Add `evals = "evals.toml"` to it on the App page.'];
+  }
+  if (fields.error === 'not_editable') return ["The cases file can't be written."];
+  return [`The service answered ${reply.status}.`];
 }
 
 /** Why an eval job did not start, in words for the page. */
