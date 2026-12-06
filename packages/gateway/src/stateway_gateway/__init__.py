@@ -10,6 +10,7 @@ from .catalog import (
     descriptor_digest,
 )
 from .gateway import (
+    USER_META,
     DenialCode,
     Gateway,
     GatewayDenied,
@@ -19,6 +20,7 @@ from .gateway import (
 )
 
 __all__ = [
+    "USER_META",
     "CatalogEntry",
     "CatalogError",
     "CatalogFile",

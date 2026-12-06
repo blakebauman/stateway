@@ -19,6 +19,11 @@ are recorded as denials in the decision log. `Gateway.call` re-checks visibility
 upstream call by `call_timeout_seconds`, applies the optional redactor and truncates output at
 64 KiB. Upstream failures and timeouts become error results, not exceptions.
 
+`Gateway.call` takes the verified `user` and sends it only when the tool's entry has
+`passes_user`, in the call's `_meta` under `USER_META`. Never put the user in the arguments: the
+model writes those. An entry's `knowledge` names the source a tool searches; the service's
+`ToolCalls` presents that reply with `stateway_knowledge.present` (ADR-0013).
+
 Discovery fails closed. `McpClientConnection.list_tools` drops a descriptor the catalog can't
 represent on its own, `ToolCatalog.discover` checks a whole listing before changing anything,
 and when a server's listing fails the service calls `Gateway.mark_unverified`, hiding all its

@@ -27,6 +27,19 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "knowledge": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Knowledge"
+        },
         "owner": {
           "anyOf": [
             {
@@ -38,6 +51,11 @@
           ],
           "default": null,
           "title": "Owner"
+        },
+        "passes_user": {
+          "default": false,
+          "title": "Passes User",
+          "type": "boolean"
         },
         "policy_inputs": {
           "additionalProperties": {

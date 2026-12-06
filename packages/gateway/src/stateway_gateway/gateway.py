@@ -33,6 +33,9 @@ type DenialCode = Literal[
 ]
 
 _MAX_TEXT = 64 * 1024
+
+USER_META = "stateway/on-behalf-of"
+"""The key in a call's MCP ``_meta`` under which the gateway names the verified user."""
 _log = logging.getLogger(__name__)
 
 
@@ -52,7 +55,13 @@ class GatewayDenied(Exception):
 class McpConnection(Protocol):
     async def list_tools(self) -> list[ToolDescriptor]: ...
 
-    async def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> ToolOutcome: ...
+    async def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        meta: Mapping[str, JsonValue] | None = None,
+    ) -> ToolOutcome: ...
 
 
 class McpClientConnection:
@@ -91,8 +100,18 @@ class McpClientConnection:
                 _log.warning("Ignoring an upstream tool with an invalid descriptor")
         return tools
 
-    async def call_tool(self, name: str, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
-        result = await self._client.call_tool(name, dict(arguments))
+    async def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        meta: Mapping[str, JsonValue] | None = None,
+    ) -> ToolOutcome:
+        result = await self._client.call_tool(
+            name,
+            dict(arguments),
+            meta=dict(meta) if meta else None,  # type: ignore[arg-type]
+        )
         text = "\n".join(item.text for item in result.content if isinstance(item, TextContent))
         return ToolOutcome(text=text, is_error=bool(result.is_error))
 
@@ -163,8 +182,16 @@ class Gateway:
         ]
 
     async def call(
-        self, agent_id: str, tool: str, arguments: Mapping[str, JsonValue]
+        self,
+        agent_id: str,
+        tool: str,
+        arguments: Mapping[str, JsonValue],
+        *,
+        user: str | None = None,
     ) -> ToolOutcome:
+        """Forward a call the agent may make. ``user`` is the verified person the call is
+        for; it reaches the server only when the tool's catalog entry says to pass it, and
+        then in the call's ``_meta``, which no model writes."""
         if (denied := self.denial(agent_id, tool)) is not None:
             raise GatewayDenied(*denied)
         entry = self.catalog.get(tool)
@@ -175,7 +202,8 @@ class Gateway:
             return ToolOutcome(text=f"Server {entry.server!r} is not connected", is_error=True)
         try:
             async with asyncio.timeout(self._timeout):
-                outcome = await connection.call_tool(tool, arguments)
+                meta = {USER_META: user} if entry.passes_user and user else None
+                outcome = await connection.call_tool(tool, arguments, meta=meta)
         except TimeoutError:
             return ToolOutcome(text="Tool call timed out", is_error=True)
         except Exception as error:
