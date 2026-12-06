@@ -16,7 +16,7 @@ Use `stateway` for the project and CLI. Python imports use `stateway_*`, distrib
 Use Python 3.14 and uv >= 0.11.29; CI and the service image pin uv 0.13.10. Run
 `uv sync --locked` after changing dependencies.
 
-Eight packages live under `packages/`; dependencies point down this list:
+Nine packages live under `packages/`; dependencies point down this list:
 
 - `stateway-service`: central mode (`stateway serve`, `Dockerfile`). Depends on evals, runtime,
   harness, gateway, policy, skills and telemetry. `stateway_policy.Enforcer` is the single enforcement path shared with the harness.
@@ -29,6 +29,9 @@ Eight packages live under `packages/`; dependencies point down this list:
 - `stateway-gateway`: MCP tool catalog and gateway. No workspace dependencies.
 - `stateway-skills`: SKILL.md, promotion, bundles and signing. No workspace dependencies.
 - `stateway-telemetry`: trace events and OTel spans. No workspace dependencies.
+- `stateway-channels`: the Slack channel (`stateway slack`), a client of the service's HTTP API.
+  No workspace dependencies, and nothing depends on it: the service loads it only for that
+  command, and the service image leaves it out.
 
 Keep these invariants: deny by default; the decision record is fsynced before a tool runs; traces
 and decision records hold only declared policy inputs, never prompts or tool content; policy

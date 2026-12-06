@@ -24,10 +24,14 @@ dependencies = [
     "uvicorn==0.55.0",
 ]
 
+[project.optional-dependencies]
+slack = ["stateway-channels==0.0.0"]
+
 [project.scripts]
 stateway = "stateway_service.cli:main"
 
 [tool.uv.sources]
+stateway-channels = { workspace = true }
 stateway-evals = { workspace = true }
 stateway-gateway = { workspace = true }
 stateway-harness = { workspace = true }

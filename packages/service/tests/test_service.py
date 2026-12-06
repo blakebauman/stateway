@@ -8,7 +8,7 @@ import logging
 import os
 import signal
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -29,6 +29,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.server.mcpserver import MCPServer
 from mcp.types import TextContent
 from pydantic import ValidationError
+from stateway_channels import Service as ChannelService
+from stateway_channels import SlackChannel, SlackConfig
 from stateway_gateway import McpClientConnection, ToolCatalog, ToolDescriptor
 from stateway_harness import (
     AssistantMessage,
@@ -1834,6 +1836,71 @@ async def test_a_channel_states_the_person_each_request_is_for(tmp_path: Path) -
     (record,) = read_decisions(tmp_path / "decisions.jsonl")
     assert record.request.on_behalf_of == "dana@example.com"
     assert record.approval is not None and record.approval.approver == "lead"
+
+
+class _Workspace:
+    """A Slack workspace with one member, for the channel to read and post to."""
+
+    def __init__(self) -> None:
+        self.posts: list[tuple[str, Sequence[Mapping[str, Any]]]] = []
+
+    def identity(self) -> Mapping[str, Any]:
+        return {"team_id": "T1", "user_id": "UBOT"}
+
+    def user(self, user_id: str) -> Mapping[str, Any]:
+        profile = {"email": "dana@example.com"}
+        return {"team_id": "T1", "is_email_confirmed": True, "profile": profile}
+
+    def replies(self, channel: str, thread_ts: str) -> Sequence[Mapping[str, Any]]:
+        return []
+
+    def post(
+        self,
+        channel: str,
+        thread_ts: str,
+        text: str,
+        blocks: Sequence[Mapping[str, Any]],
+        metadata: Mapping[str, Any] | None,
+    ) -> None:
+        self.posts.append((text, blocks))
+
+
+@pytest.mark.asyncio
+async def test_the_slack_channel_runs_an_agent_for_the_person_who_asked(tmp_path: Path) -> None:
+    documents = {"docs/a.md": f"{RUN_MARKER} document"}
+    base = with_runs(await deps(tmp_path, documents, MemoryTraceSink()), _model_calls("read_doc"))
+    rules = (IntentRule(intent="answer", patterns=(r"\?",)),)
+    service = replace(
+        base,
+        callers={"user:bob": CallerGrant(frozenset({"docs"}), relays_users=True)},
+        intent_rules={"docs": rules},
+    )
+    config = SlackConfig.model_validate(
+        {
+            "app_token_env": "A",
+            "bot_token_env": "B",
+            "workspace": "T1",
+            "channels": {"C1": {"agent": "docs"}},
+        }
+    )
+    workspace = _Workspace()
+    app = build_app(service)
+    async with app.router.lifespan_context(app):
+        client = ChannelService(BASE, OTHER_CALLER_TOKEN, transport=httpx2.ASGITransport(app=app))
+        channel = SlackChannel(config, workspace, client)
+        await channel.start()
+        event = {"type": "app_mention", "channel": "C1", "user": "U1", "ts": "1.0"}
+        await channel.handle(
+            {"team_id": "T1", "event": event | {"text": "<@UBOT> what does a say?"}}
+        )
+        await client.aclose()
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert (record.request.on_behalf_of, record.request.intent) == ("dana@example.com", "answer")
+    ((text, blocks),) = workspace.posts
+    assert text == f"{RUN_MARKER} answer"
+    # The channel isn't granted tool content: it posts the decision, not the document.
+    assert blocks[1]["elements"][0]["text"] == f"read_doc: allowed, {record.decision.decision_id}"
+    assert "document" not in json.dumps(blocks)
 
 
 def test_runs_configuration_is_checked_at_startup(tmp_path: Path) -> None:

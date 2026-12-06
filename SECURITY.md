@@ -72,6 +72,10 @@ stateway puts a policy enforcement point in front of every agent tool call:
   holds that caller's credential can act as any user and decide approvals as any listed
   approver. Grant it only to a channel you operate, and guard the credential like an identity
   provider's signing key. Decision records don't say that a user was relayed.
+- **Slack keeps what the Slack channel carries.** Prompts and answers posted through
+  `stateway slack` are Slack messages, kept for as long as the workspace's retention says.
+  stateway itself still stores none of it. A thread's earlier messages, from anyone in it,
+  become the history of the next run in that thread.
 - **A hosted run's caller chooses its intent.** The calling application names the intent when
   it starts a run, and it is fixed for that run. Grant `[callers]` only to applications you
   trust to choose it.

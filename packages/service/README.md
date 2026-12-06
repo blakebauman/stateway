@@ -410,6 +410,9 @@ api_key_env = "MODEL_API_KEY"       # the name of the variable, never the key
     an identity provider's signing key.
   - Any other caller that sends the header, and a relaying caller whose token already
     names a user, gets `403 relay_not_allowed`.
+  `stateway slack` runs the Slack channel as such a caller; it needs the `slack` extra
+  (`stateway-service[slack]`), which the service image leaves out. See
+  [stateway-channels](../channels/README.md).
 - **Intent.** The body names one of the agent's intents, and the service holds it for the
   whole run. With `[auth] intent_claim`, a caller's token may bind the intent; a body naming
   another gets `403 intent_mismatch`. When the body names none and the agent has intent
