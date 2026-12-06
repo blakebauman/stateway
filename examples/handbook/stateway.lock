@@ -1,0 +1,10 @@
+{
+  "format": "stateway.lock.v1",
+  "tools": {
+    "search_handbook": {
+      "server": "handbook",
+      "owner": "people-team",
+      "digest": "sha256:5b812c30d201d8aa5dd17d43814b93de9da0435b6dff8ce8ed22880cf4680061"
+    }
+  }
+}

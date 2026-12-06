@@ -76,6 +76,15 @@ export interface Release {
     revoked: boolean;
   }[];
   tools: { name: string; server: string; usable: boolean; revoked: boolean }[];
+  /** The app's knowledge sources: the tool that searches each, and whether its server is told
+   * who each search is for. */
+  knowledge: {
+    source: string;
+    tool: string;
+    server: string;
+    passes_user: boolean;
+    usable: boolean;
+  }[];
 }
 
 /** What the service has loaded, from a successful reply. */
@@ -86,7 +95,10 @@ export function release(reply: Reply): Release | undefined {
     typeof record(fields.policy_bundle).digest === 'string' &&
     Array.isArray(fields.agents) &&
     Array.isArray(fields.tools);
-  return ok ? (fields as unknown as Release) : undefined;
+  if (!ok) return undefined;
+  // A service from before knowledge sources sends none.
+  const knowledge = Array.isArray(fields.knowledge) ? fields.knowledge : [];
+  return { ...(fields as unknown as Release), knowledge };
 }
 
 /** What the traces say about one run. Traces hold no prompts or tool content. */

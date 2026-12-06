@@ -1,0 +1,38 @@
+# An agent that answers from a team handbook. The handbook is a knowledge source: a folder
+# of files served by `stateway knowledge serve`, searched through policy like any tool.
+#
+#   stateway knowledge serve --name handbook --dir examples/handbook/handbook
+#   stateway dev --manifest examples/handbook/stateway.toml
+format = "stateway.app.v1"
+name = "handbook"
+version = "2026.12.05"
+registry = "registry.toml"
+skills_dir = "skills"
+evals = "evals.toml"
+
+[skills.answer-from-handbook]
+tier = "domain"
+approved_by = ["people-lead"]
+promoted_at = 2026-12-05T00:00:00Z
+
+# passes_user tells the source who each search is for, so it can hide files from people
+# who may not read them (handbook/access.toml).
+[servers.handbook]
+owner = "people-team"
+tools = ["search_handbook"]
+passes_user = true
+
+[knowledge.handbook]
+tool = "search_handbook"
+
+[[intent_rules]]
+agent = "handbook-assistant"
+rules = [{ intent = "answer_question", patterns = ['.'] }]
+
+[dev.servers]
+handbook = "http://127.0.0.1:8082/mcp"
+
+# The model ID is the one pinned in registry.toml. This entry points it at a local Ollama.
+[dev.models."qwen3.6:27b"]
+base_url = "http://127.0.0.1:11434/v1"
+allow_plain_http = true

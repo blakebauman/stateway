@@ -207,6 +207,13 @@ test('a page of decisions keeps well-formed records and where to continue', () =
   expect(decisionsPath(50, null)).toBe('/v1/audit/decisions?limit=50');
   expect(decisionsPath(50, 12)).toBe('/v1/audit/decisions?limit=50&before=12');
   expect(release({ status: 200, body: { agents: [] } })).toBeUndefined();
+  // A service from before knowledge sources lists none.
+  const loaded = { policy_bundle: { digest: 'sha256:a' }, agents: [], tools: [] };
+  expect(release({ status: 200, body: loaded })?.knowledge).toEqual([]);
+  const source = { source: 'handbook', tool: 'search_handbook', server: 'handbook' };
+  expect(release({ status: 200, body: { ...loaded, knowledge: [source] } })?.knowledge).toEqual([
+    source,
+  ]);
 });
 
 test('refusals say which role a page needs', () => {

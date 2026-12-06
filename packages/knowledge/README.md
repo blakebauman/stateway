@@ -59,8 +59,9 @@ tool = "search_handbook"
   folder.
 - **Passages.** A Markdown file is split at its headings, and long sections are cut at
   paragraphs. A passage's `id` is its path and position, such as `oncall.md#2`.
-- **Search.** Keyword ranking (BM25) over words in the title and text. There are no
-  embeddings and no stemming: "rotate" does not match "rotation". The same folder and
+- **Search.** Keyword ranking (BM25) over words in the title and text, ignoring common
+  English filler words in the query such as "how" and "the". There are no embeddings and no
+  stemming: "rotate" does not match "rotation". The same folder and
   query always give the same answer.
 - **Changes.** The index is in memory. Edited, added and removed files are picked up
   within a couple of seconds.
@@ -86,6 +87,19 @@ users = ["*@hr.example.com", "lead@example.com"]
 
 The source believes whoever calls it about who the user is. Bind it to loopback or a private
 network that only the stateway service can reach.
+
+## Try it
+
+[examples/handbook](../../examples/handbook) is a small app whose agent answers from a
+handbook folder, with one directory limited to the people team:
+
+```sh
+stateway knowledge serve --name handbook --dir examples/handbook/handbook
+stateway dev --manifest examples/handbook/stateway.toml
+```
+
+Its manifest points the agent's model at a local Ollama; change `[dev.models]` and the
+`model` in `registry.toml` to use another.
 
 ## Use it from Python
 
