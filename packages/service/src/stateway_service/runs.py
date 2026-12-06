@@ -39,6 +39,8 @@ class CallerGrant:
     agents: frozenset[str]
     tool_content: bool = False
     """Send tool arguments and results in this caller's run events."""
+    relays_users: bool = False
+    """The caller is a channel that states, per request, the user it relays for."""
 
 
 @dataclass(frozen=True, slots=True)

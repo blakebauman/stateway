@@ -181,6 +181,9 @@ class CallerConfig(BaseModel):
     """The agents this caller may run."""
     tool_content: bool = False
     """Send tool arguments and results in this caller's run events."""
+    relays_users: bool = False
+    """This caller is a channel: it states the user each request is for. The service takes
+    its word, so its credential is as sensitive as an identity provider's signing key."""
 
 
 class ModelConfig(BaseModel):
@@ -582,7 +585,7 @@ def _policy_state(config: ServiceConfig) -> PolicyState:
         identities=IdentityMap(config.identities),
         approvers=dict(config.approvers),
         callers={
-            subject: CallerGrant(frozenset(caller.agents), caller.tool_content)
+            subject: CallerGrant(frozenset(caller.agents), caller.tool_content, caller.relays_users)
             for subject, caller in config.callers.items()
         },
         intent_rules=dict(config.intent_rules),

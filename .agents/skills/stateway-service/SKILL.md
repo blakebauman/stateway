@@ -73,6 +73,10 @@ static files: anything that reads deployment state belongs behind `_Identity`. T
 security policy is computed from the page's inline scripts at startup, so a rebuilt page needs
 a restart. The image build copies the built files to `stateway_service/workbench_assets`.
 
+A caller with `relays_users` is a channel (ADR-0012): `_Identity` takes the run's user and the
+approver from its `stateway-on-behalf-of` header. Keep that header refused for every other
+caller, required on every request from a relaying one, and never combined with an `act` token.
+
 Hosted runs (`runs.py`, ADR-0009) are off unless `[runs]` is configured. A run caller is a
 third kind of principal: a verified subject in `[callers]`, never also an agent, allowed only
 on `/v1/runs`. `start_run` in `app.py` takes the agent from the caller's grant, the user from

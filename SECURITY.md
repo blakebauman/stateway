@@ -67,6 +67,11 @@ stateway puts a policy enforcement point in front of every agent tool call:
 - **Under `stateway dev`, the workbench link holds the local token.** It is in the URL
   fragment, which isn't sent to the server, but it is printed to the terminal and may stay in
   shell scrollback. The token works only against the local development service.
+- **A channel caller is trusted to name the user.** A caller with `relays_users = true`
+  states the person each run and approval is for, and the service doesn't verify it. Whoever
+  holds that caller's credential can act as any user and decide approvals as any listed
+  approver. Grant it only to a channel you operate, and guard the credential like an identity
+  provider's signing key. Decision records don't say that a user was relayed.
 - **A hosted run's caller chooses its intent.** The calling application names the intent when
   it starts a run, and it is fixed for that run. Grant `[callers]` only to applications you
   trust to choose it.

@@ -1767,6 +1767,75 @@ async def test_a_hosted_run_waits_for_an_approval(tmp_path: Path) -> None:
     assert record.final_outcome == "allow" and record.request.on_behalf_of == "user:alice"
 
 
+@pytest.mark.asyncio
+async def test_a_channel_states_the_person_each_request_is_for(tmp_path: Path) -> None:
+    documents = {"docs/a.md": "original"}
+    base = with_runs(await approval_deps(tmp_path, documents), _model_calls("write_doc"))
+    channel = CallerGrant(frozenset({"docs"}), relays_users=True)
+    service = replace(
+        base,
+        callers={**(base.callers or {}), "user:bob": channel},
+        approvers={
+            **(base.approvers or {}),
+            "lead@example.com": "lead",
+            "dana@example.com": "dana",
+        },
+    )
+    body = {"agent": "docs", "intent": "edit", "input": "update it"}
+
+    def relayed(person: str) -> dict[str, str]:
+        return BOB | {"stateway-on-behalf-of": person}
+
+    async with running(service, ALICE) as http:
+        # Only a caller configured to relay may state a user, and it always must.
+        ordinary = await http.post(
+            "/v1/runs", json=body, headers=ALICE | {"stateway-on-behalf-of": "ceo@example.com"}
+        )
+        assert (ordinary.status_code, ordinary.json()["error"]) == (403, "relay_not_allowed")
+        direct = {"authorization": f"Bearer {APPROVER_TOKEN}"}
+        posed = await http.get(
+            "/v1/approvals", headers=direct | {"stateway-on-behalf-of": "lead@example.com"}
+        )
+        assert (posed.status_code, posed.json()["error"]) == (403, "relay_not_allowed")
+        for headers in (BOB, relayed(""), relayed("two words"), relayed("x" * 257)):
+            unnamed = await http.post("/v1/runs", json=body, headers=headers)
+            assert (unnamed.status_code, unnamed.json()["error"]) == (
+                400,
+                "relayed_user_required",
+            )
+
+        started = await http.post("/v1/runs", json=body, headers=relayed("dana@example.com"))
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        # The run belongs to the channel acting for that person, and to nobody else.
+        other = await http.get(f"/v1/runs/{run_id}", headers=relayed("erin@example.com"))
+        assert other.status_code == 404
+        for _ in range(300):
+            listing = await http.get("/v1/approvals", headers=relayed("lead@example.com"))
+            if pending := listing.json()["pending"]:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("no pending approval appeared")
+        assert pending[0]["on_behalf_of"] == "dana@example.com"
+        decision = f"/v1/approvals/{pending[0]['decision_id']}"
+        verdict = {"approved": True, "reason": "diff reviewed"}
+
+        # Someone who isn't an approver can't decide through the channel, and neither can
+        # the person the run acts for, even if they are an approver.
+        stranger = await http.post(decision, json=verdict, headers=relayed("erin@example.com"))
+        assert stranger.status_code == 403
+        own = await http.post(decision, json=verdict, headers=relayed("dana@example.com"))
+        assert (own.status_code, own.json()["error"]) == (403, "self_approval")
+        decided = await http.post(decision, json=verdict, headers=relayed("lead@example.com"))
+        assert decided.status_code == 200
+        events = await _run_events(http, run_id, relayed("dana@example.com"))
+    assert events[2]["executed"] is True and documents == {"docs/a.md": "new"}
+    (record,) = read_decisions(tmp_path / "decisions.jsonl")
+    assert record.request.on_behalf_of == "dana@example.com"
+    assert record.approval is not None and record.approval.approver == "lead"
+
+
 def test_runs_configuration_is_checked_at_startup(tmp_path: Path) -> None:
     path, config_text = _reloadable_service(tmp_path)
     env = {"STATEWAY_SERVICE_TOKEN_HASHES": f"{hash_token(TOKEN)}=svc:docs", "MODEL_KEY": "k"}

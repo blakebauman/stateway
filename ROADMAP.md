@@ -73,7 +73,11 @@
   - [x] Replay under `stateway dev`: which recorded decisions the saved files would change.
   - [x] Evals under `stateway dev`: run the app's cases file and see which cases pass.
   - [ ] Skill ablation and promotion evidence from the workbench.
-- [ ] A first chat channel, with approvals in the channel.
+- [ ] A first chat channel, in Slack, with approvals in the channel (ADR-0012, proposed).
+  - [x] Callers that relay for other people: the stated user for runs and approvals.
+  - [ ] The channel process: mentions, threads and answers with their decisions.
+  - [ ] Choosing an intent in the thread.
+  - [ ] Approvals in the thread.
 - [ ] Governed knowledge sources, retrieved through the enforcement point.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP

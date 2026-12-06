@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import signal
 import tempfile
 import uuid
@@ -95,6 +96,9 @@ _AGENT_KEY = "stateway_agent"
 _APPROVER_KEY = "stateway_approver"
 _APPROVER_SUBJECT_KEY = "stateway_approver_subject"
 _USER_KEY = "stateway_on_behalf_of"
+_RELAY_HEADER = "stateway-on-behalf-of"
+_RELAYED_USER = re.compile(r"[\x21-\x7e]{1,256}")
+"""A stated user: printable ASCII without spaces, like an email address or a subject."""
 _INTENT_KEY = "stateway_intent"
 _CALLER_KEY = "stateway_caller"
 _APPROVER_PATHS = ("/v1/approvals",)
@@ -301,6 +305,24 @@ class _Identity:
             else None
         )
         grant = principals.callers.get(caller.subject) if caller is not None else None
+        # A channel states the person each request is for. Only a caller configured to relay
+        # may, and never on top of a token that already names a user.
+        stated = headers.get(_RELAY_HEADER)
+        relays = grant is not None and grant.relays_users
+        if caller is not None and (stated is not None or relays):
+            if not relays or caller.on_behalf_of is not None:
+                await JSONResponse({"error": "relay_not_allowed"}, status_code=403)(
+                    scope, receive, send
+                )
+                return
+            if stated is None or not _RELAYED_USER.fullmatch(stated):
+                # A channel never acts as itself: every request names its person.
+                await JSONResponse({"error": "relayed_user_required"}, status_code=400)(
+                    scope, receive, send
+                )
+                return
+            # The stated person, not the channel, is the approver or the run's user.
+            approver = principals.approvers.get(stated)
         # Like an approver, a viewer is the person themselves, never a token acting for them.
         viewer = (
             caller is not None
@@ -351,10 +373,13 @@ class _Identity:
         state = scope.setdefault("state", {})
         state[_AGENT_KEY] = agent
         state[_APPROVER_KEY] = approver
-        state[_APPROVER_SUBJECT_KEY] = caller.subject if approver is not None and caller else None
+        person = stated if relays else None
+        state[_APPROVER_SUBJECT_KEY] = (
+            (person or caller.subject) if approver is not None and caller else None
+        )
         state[_USER_KEY] = caller.on_behalf_of if caller is not None else None
         state[_CALLER_KEY] = (
-            _RunCaller(caller.subject, caller.on_behalf_of or caller.subject, grant)
+            _RunCaller(caller.subject, person or caller.on_behalf_of or caller.subject, grant)
             if caller is not None and grant is not None
             else None
         )
