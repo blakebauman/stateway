@@ -13,6 +13,7 @@ members = [
     "stateway-evals",
     "stateway-gateway",
     "stateway-harness",
+    "stateway-knowledge",
     "stateway-policy",
     "stateway-runtime",
     "stateway-service",
@@ -1502,6 +1503,7 @@ dependencies = [
     { name = "stateway-evals" },
     { name = "stateway-gateway" },
     { name = "stateway-harness" },
+    { name = "stateway-knowledge" },
     { name = "stateway-policy" },
     { name = "stateway-runtime" },
     { name = "stateway-service" },
@@ -1531,6 +1533,7 @@ requires-dist = [
     { name = "stateway-evals", editable = "packages/evals" },
     { name = "stateway-gateway", editable = "packages/gateway" },
     { name = "stateway-harness", editable = "packages/harness" },
+    { name = "stateway-knowledge", editable = "packages/knowledge" },
     { name = "stateway-policy", editable = "packages/policy" },
     { name = "stateway-runtime", editable = "packages/runtime" },
     { name = "stateway-service", editable = "packages/service" },
@@ -1633,6 +1636,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "stateway-knowledge"
+version = "0.0.0"
+source = { editable = "packages/knowledge" }
+dependencies = [
+    { name = "mcp" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "mcp", specifier = "==2.3.0" },
+    { name = "pydantic", specifier = "==2.14.4" },
+]
+
+[[package]]
 name = "stateway-policy"
 version = "0.0.0"
 source = { editable = "packages/policy" }
@@ -1676,6 +1694,7 @@ dependencies = [
     { name = "stateway-evals" },
     { name = "stateway-gateway" },
     { name = "stateway-harness" },
+    { name = "stateway-knowledge" },
     { name = "stateway-policy" },
     { name = "stateway-runtime" },
     { name = "stateway-skills" },
@@ -1700,6 +1719,7 @@ requires-dist = [
     { name = "stateway-evals", editable = "packages/evals" },
     { name = "stateway-gateway", editable = "packages/gateway" },
     { name = "stateway-harness", editable = "packages/harness" },
+    { name = "stateway-knowledge", editable = "packages/knowledge" },
     { name = "stateway-policy", editable = "packages/policy" },
     { name = "stateway-runtime", editable = "packages/runtime" },
     { name = "stateway-skills", editable = "packages/skills" },

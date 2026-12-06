@@ -114,7 +114,22 @@ def main(argv: list[str] | None = None) -> int:
         action.add_argument("--reason", required=True)
     slack = commands.add_parser("slack", help="Run the Slack channel against a service")
     slack.add_argument("--config", type=Path, required=True, help="channels.toml")
+    knowledge = commands.add_parser("knowledge", help="Run a knowledge source")
+    sources = knowledge.add_subparsers(dest="action", required=True)
+    folder = sources.add_parser("serve", help="Serve keyword search over a folder of files")
+    folder.add_argument("--name", required=True, help="the source's name; the tool is search_NAME")
+    folder.add_argument("--dir", type=Path, required=True, help="the folder of documents")
+    folder.add_argument("--host", default="127.0.0.1")
+    folder.add_argument("--port", type=int, default=8082)
+    folder.add_argument(
+        "--allowed-host",
+        action="append",
+        default=["127.0.0.1:*", "localhost:*"],
+        help="Host header to accept, for DNS-rebinding protection (repeatable)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "knowledge":
+        return _knowledge(args)
     if args.command == "slack":
         return _slack(args)
     if args.command == "approvals":
@@ -132,6 +147,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "verify-segments":
         return _run(lambda: _verify_segments(args))
     return _serve(args)
+
+
+def _knowledge(args: argparse.Namespace) -> int:
+    """Serve a folder of documents as a knowledge source, at ``/mcp``."""
+    from stateway_knowledge import serve_folder
+
+    try:
+        serve_folder(
+            args.name, args.dir, host=args.host, port=args.port, allowed_hosts=args.allowed_host
+        )
+    except (OSError, ValueError) as error:
+        print(f"stateway knowledge: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _slack(args: argparse.Namespace) -> int:

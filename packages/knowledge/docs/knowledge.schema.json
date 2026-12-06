@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "Passage": {
+      "additionalProperties": false,
+      "description": "One piece of a document that matched.",
+      "properties": {
+        "id": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 8000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 300,
+          "title": "Title",
+          "type": "string"
+        },
+        "uri": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uri"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "text"
+      ],
+      "title": "Passage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The reply of a knowledge source's search tool. A wire format: it carries content and\nis never stored.",
+  "properties": {
+    "format": {
+      "const": "stateway.knowledge.v1",
+      "default": "stateway.knowledge.v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "results": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Passage"
+      },
+      "maxItems": 50,
+      "title": "Results",
+      "type": "array"
+    }
+  },
+  "title": "SearchResults",
+  "type": "object"
+}
