@@ -6,7 +6,7 @@ import { Progress } from '@stateway/ui/progress';
 import { Table, TableBody, TableHead, Td, Th, Tr } from '@stateway/ui/table';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PageHeader, Unavailable } from '../components/page.tsx';
-import { type EvalState, evalRefusal, evalState } from '../lib/authoring.ts';
+import { type EvalState, evalRefusal, evalState, savedEvidence } from '../lib/authoring.ts';
 import { Service } from '../lib/service.ts';
 import { sessionToken } from '../lib/session.ts';
 
@@ -24,6 +24,8 @@ export default function Evals() {
   const [refused, setRefused] = useState<string[]>([]);
   const [repeat, setRepeat] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [skill, setSkill] = useState('');
+  const [saved, setSaved] = useState<{ path: string; inManifest: boolean } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -55,9 +57,25 @@ export default function Evals() {
     return () => clearInterval(timer);
   }, [running, load]);
 
+  async function save(name: string) {
+    setBusy(true);
+    setRefused([]);
+    try {
+      const reply = await service.post('/v1/dev/app/evals/evidence', { skill: name });
+      const written = savedEvidence(reply);
+      if (written === undefined) setRefused(evalRefusal(reply));
+      else setSaved(written);
+    } catch {
+      setRefused(['The service could not be reached.']);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function act(path: string, body: object) {
     setBusy(true);
     setRefused([]);
+    setSaved(null);
     try {
       const reply = await service.post(path, body);
       if (reply.status !== 200 && reply.status !== 202) setRefused(evalRefusal(reply));
@@ -83,7 +101,14 @@ export default function Evals() {
   const problems = [...(state?.problems ?? []), ...refused];
   const results = new Map(job?.results.map((result) => [`${result.agent}/${result.case}`, result]));
   const passed = job?.results.filter((result) => result.passes === result.runs).length ?? 0;
-  const runs = cases.length * repeat;
+  const skills = [...new Set(cases.flatMap((item) => (item.skill === null ? [] : [item.skill])))];
+  const measuring = skills.includes(skill) ? skill : '';
+  // Measuring runs each of the skill's cases with the skill and again without it.
+  const runs = measuring
+    ? cases.filter((item) => item.skill === measuring).length * repeat * 2
+    : cases.length * repeat;
+  const measured = job?.state === 'completed' ? job.measured : null;
+  const percent = (share: number) => `${Math.round(share * 100)}%`;
 
   return (
     <section aria-label="Evals" className="mx-auto w-full max-w-5xl overflow-y-auto">
@@ -110,6 +135,28 @@ export default function Evals() {
             ))}
           </NativeSelect>
         </label>
+        {skills.length > 0 && (
+          <label
+            htmlFor="eval-skill"
+            className="flex items-center gap-2 text-muted-foreground text-sm"
+          >
+            Measure
+            <NativeSelect
+              id="eval-skill"
+              size="sm"
+              value={measuring}
+              disabled={running}
+              onChange={(event) => setSkill(event.target.value)}
+            >
+              <option value="">every case</option>
+              {skills.map((name) => (
+                <option key={name} value={name}>
+                  {`skill ${name}`}
+                </option>
+              ))}
+            </NativeSelect>
+          </label>
+        )}
         {running ? (
           <Button
             size="sm"
@@ -123,7 +170,9 @@ export default function Evals() {
           <Button
             size="sm"
             disabled={busy || cases.length === 0 || (state?.problems.length ?? 0) > 0}
-            onClick={() => void act('/v1/dev/app/evals', { repeat })}
+            onClick={() =>
+              void act('/v1/dev/app/evals', measuring ? { repeat, skill: measuring } : { repeat })
+            }
           >
             {`Run ${runs} agent ${runs === 1 ? 'run' : 'runs'}`}
           </Button>
@@ -133,7 +182,9 @@ export default function Evals() {
         <p className="text-muted-foreground text-sm">
           Each run uses the model under <code>[dev.models]</code> and spends tokens. A tool call the
           policy allows runs against your dev servers for real; a call that needs approval is
-          denied. Eval runs and their decisions stay out of Runs and Decisions.
+          denied. Eval runs and their decisions stay out of Runs and Decisions. Measuring a skill
+          runs the cases that name it twice, with the skill and without it, to see whether the skill
+          helps.
         </p>
         {problems.length > 0 && (
           <Alert variant="destructive">
@@ -166,7 +217,60 @@ export default function Evals() {
           <Alert variant={passed === job.results.length ? 'success' : 'warning'}>
             <AlertTitle>{`${passed} of ${job.results.length} cases passed every run`}</AlertTitle>
             <AlertDescription>
-              {`${job.total} agent runs, ${job.repeat} per case. A case passes when every one of its runs does.`}
+              {job.skill === null
+                ? `${job.total} agent runs, ${job.repeat} per case. A case passes when every one of its runs does.`
+                : `${job.total} agent runs: each case ${job.repeat} ${job.repeat === 1 ? 'time' : 'times'} with the skill and as often without it. A case passes when every one of its runs with the skill does.`}
+            </AlertDescription>
+          </Alert>
+        )}
+        {measured !== null && job?.skill != null && (
+          <Alert variant={measured.shortfalls.length === 0 ? 'success' : 'warning'}>
+            <AlertTitle>
+              {measured.shortfalls.length === 0
+                ? `The evidence for skill ${job.skill} meets the bar for the core tier`
+                : `The evidence for skill ${job.skill} is below the bar for the core tier`}
+            </AlertTitle>
+            <AlertDescription>
+              <div className="flex flex-col items-start gap-2">
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+                  <dt>With the skill</dt>
+                  <dd>{`${percent(measured.passRate)} of runs passed, over ${measured.cases} ${measured.cases === 1 ? 'case' : 'cases'}`}</dd>
+                  <dt>Against runs without it</dt>
+                  <dd>{`better in ${measured.wins}, worse in ${measured.losses}, the same in ${measured.ties} of ${measured.trials} (win rate ${percent(measured.winRate)})`}</dd>
+                  <dt>Tool calls</dt>
+                  <dd>{`${measured.toolCallsWith} with the skill, ${measured.toolCallsWithout} without`}</dd>
+                  <dt>Skill version</dt>
+                  <dd className="font-mono text-xs wrap-anywhere">{measured.skillDigest}</dd>
+                </dl>
+                {measured.shortfalls.length > 0 && (
+                  <ul className="list-disc pl-4">
+                    {measured.shortfalls.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                )}
+                {saved === null ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => void save(job.skill ?? '')}
+                  >
+                    Save as evidence
+                  </Button>
+                ) : saved.inManifest ? (
+                  <p>
+                    Saved to <code>{saved.path}</code>, which the manifest names. The next build
+                    reads it.
+                  </p>
+                ) : (
+                  <p>
+                    Saved to <code>{saved.path}</code>. A build reads it once the manifest's{' '}
+                    <code>{`[skills.${job.skill}]`}</code> table has{' '}
+                    <code>{`evidence = "${saved.path}"`}</code>.
+                  </p>
+                )}
+              </div>
             </AlertDescription>
           </Alert>
         )}

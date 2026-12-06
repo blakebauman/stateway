@@ -18,6 +18,7 @@ import {
   fileText,
   needsApproval,
   replayResult,
+  savedEvidence,
   toolReport,
 } from '../app/lib/authoring.ts';
 import { RunsClient, runEvent, sseData, startResult } from '../app/lib/runs.ts';
@@ -359,4 +360,34 @@ test('an evals reply becomes the cases and a result for each finished case', () 
     'An eval job is already running.',
   ]);
   expect(evalRefusal({ status: 422, body: { problems: ['p'] } })).toEqual(['p']);
+
+  // A job that measured a skill carries the comparison, the evidence and what it lacks.
+  const job = {
+    state: 'completed',
+    skill: 'answer',
+    ablation: { trials: 2, wins: 1, losses: 0, ties: 1, win_rate: 0.75, tool_calls_with: 2 },
+    evidence: { cases: 1, pass_rate: 1, skill_digest: 'sha256:a' },
+    shortfalls: ['eval suite has 1 cases; needs 3'],
+  };
+  const measured = evalState({ status: 200, body: { cases: [], job } })?.job;
+  expect(measured?.skill).toBe('answer');
+  expect(measured?.measured).toMatchObject({
+    wins: 1,
+    ties: 1,
+    winRate: 0.75,
+    toolCallsWith: 2,
+    toolCallsWithout: 0,
+    passRate: 1,
+    skillDigest: 'sha256:a',
+    shortfalls: ['eval suite has 1 cases; needs 3'],
+  });
+  expect(state?.job?.measured).toBeNull();
+  expect(savedEvidence({ status: 200, body: { path: 'evidence/a.json' } })).toEqual({
+    path: 'evidence/a.json',
+    inManifest: false,
+  });
+  expect(savedEvidence({ status: 409, body: { error: 'no_evidence' } })).toBeUndefined();
+  expect(evalRefusal({ status: 409, body: { error: 'no_evidence' } })).toEqual([
+    'There is no finished measurement to save.',
+  ]);
 });
