@@ -63,6 +63,15 @@ class WebApi:
             unfurl_media=False,
         )
 
+    def update(self, channel: str, ts: str, text: str, blocks: Sequence[Mapping[str, Any]]) -> None:
+        self._client.chat_update(
+            channel=channel,
+            ts=ts,
+            text=text,
+            blocks=[dict(block) for block in blocks],
+            parse="none",
+        )
+
 
 async def run_slack(config: ChannelsConfig, environ: Mapping[str, str]) -> None:
     """Serve the configured workspace until interrupted. Raises :class:`ValueError` when a
@@ -91,9 +100,15 @@ async def run_slack(config: ChannelsConfig, environ: Mapping[str, str]) -> None:
     def listen(client: SocketModeClient, request: SocketModeRequest) -> None:
         # Acknowledge first: Slack sends the event again if it waits more than seconds.
         client.send_socket_mode_response(SocketModeResponse(envelope_id=request.envelope_id))
-        if request.type == "events_api" and isinstance(request.payload, dict):
-            handled = asyncio.run_coroutine_threadsafe(channel.handle(request.payload), loop)
-            handled.add_done_callback(done)
+        if not isinstance(request.payload, dict):
+            return
+        if request.type == "events_api":
+            work = channel.handle(request.payload)
+        elif request.type == "interactive":
+            work = channel.interact(request.payload)
+        else:
+            return
+        asyncio.run_coroutine_threadsafe(work, loop).add_done_callback(done)
 
     socket = SocketModeClient(app_token=tokens[config.slack.app_token_env], web_client=web)
     socket.socket_mode_request_listeners.append(listen)  # type: ignore[arg-type]

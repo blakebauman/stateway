@@ -9,6 +9,7 @@ import httpx2
 import pytest
 from stateway_channels import (
     ANSWER_EVENT,
+    INTENT_ACTION,
     Service,
     SlackChannel,
     SlackConfig,
@@ -37,6 +38,7 @@ class FakeSlack:
         self.users = dict(users or {DANA: MEMBER})
         self.thread: list[Mapping[str, Any]] = []
         self.posts: list[dict[str, Any]] = []
+        self.updates: list[tuple[str, str, str]] = []
         self.lookups = 0
 
     def identity(self) -> Mapping[str, Any]:
@@ -66,6 +68,9 @@ class FakeSlack:
                 "metadata": metadata,
             }
         )
+
+    def update(self, channel: str, ts: str, text: str, blocks: Sequence[Mapping[str, Any]]) -> None:
+        self.updates.append((channel, ts, text))
 
 
 class FakeService:
@@ -275,7 +280,7 @@ async def test_refusals_and_runs_that_end_badly_are_said_plainly() -> None:
                     },
                 )
             ),
-            "I couldn't tell which kind of task this is (answer, edit), so I didn't start.",
+            "I can't tell which kind of task this is. Which one do you mean?",
         ),
         (
             FakeService(refusal=(403, {"error": "intent_refused"})),
@@ -308,6 +313,73 @@ async def test_refusals_and_runs_that_end_badly_are_said_plainly() -> None:
     slack.users = None  # type: ignore[assignment]
     await serving.handle(mention())
     assert [post["text"] for post in slack.posts] == ["Something went wrong, so I didn't answer."]
+
+
+class ChoosingService(FakeService):
+    """Can't choose an intent itself; starts the run once one is named."""
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        unnamed = request.method == "POST" and "intent" not in json.loads(request.content)
+        candidates = [{"intent": "answer"}, {"intent": "edit"}]
+        self.refusal = (
+            (409, {"error": "intent_unconfirmed", "candidates": candidates}) if unnamed else None
+        )
+        return super().__call__(request)
+
+
+def click(value: str, **fields: Any) -> dict[str, Any]:
+    payload = {
+        "type": "block_actions",
+        "team": {"id": TEAM},
+        "user": {"id": DANA},
+        "channel": {"id": CHANNEL},
+        "message": {"ts": "10.5", "thread_ts": "10.0", "user": BOT},
+        "actions": [{"action_id": f"{INTENT_ACTION}_1", "value": value}],
+    }
+    return payload | fields
+
+
+@pytest.mark.asyncio
+async def test_the_person_who_asked_chooses_the_intent_with_a_button() -> None:
+    slack, service = FakeSlack({DANA: MEMBER, "UEVE": MEMBER}), ChoosingService(ANSWERED)
+    serving = await channel(slack, service)
+    await serving.handle(mention(f"<@{BOT}> is it wrong? fix it"))
+    (asked,) = slack.posts
+    buttons = asked["blocks"][-1]["elements"]
+    assert [(b["text"]["text"], b["value"]) for b in buttons] == [
+        ("answer", "10.0|answer"),
+        ("edit", "10.0|edit"),
+    ]
+    assert len({b["action_id"] for b in buttons}) == 2
+    assert all(b["action_id"].startswith(INTENT_ACTION) for b in buttons)
+    # Buttons aren't an answer, so they never become history.
+    assert asked["metadata"] is None
+
+    slack.thread = [{"ts": "10.0", "user": DANA, "text": f"<@{BOT}> is it wrong? fix it"}]
+    ignored = [
+        click("10.0|edit", user={"id": "UEVE"}),  # someone else's question
+        click("10.0|edit", team={"id": "T2"}),
+        click("10.0|edit", channel={"id": "C2"}),
+        click("10.0|edit", message={"ts": "10.5", "thread_ts": "10.0", "user": "UEVE"}),
+        click("10.0|edit", actions=[{"action_id": "other", "value": "10.0|edit"}]),
+        click("9.9|edit"),  # no such message
+        click("10.0"),
+        click("10.0|edit", type="view_submission"),
+    ]
+    for payload in ignored:
+        await serving.interact(payload)
+    assert len(service.started) == 1 and slack.updates == []
+
+    await serving.interact(click("10.0|edit"))
+    await serving.interact(click("10.0|answer"))  # a second click changes nothing
+    person, body = service.started[1]
+    assert (person, body) == (
+        "dana@example.com",
+        {"agent": "docs", "input": "is it wrong? fix it", "history": [], "intent": "edit"},
+    )
+    assert len(service.started) == 2
+    assert slack.updates == [(CHANNEL, "10.5", "Task: edit")]
+    assert slack.posts[1]["metadata"] is not None and slack.posts[1]["thread_ts"] == "10.0"
 
 
 @pytest.mark.asyncio

@@ -16,13 +16,17 @@ from typing import Any, Protocol
 from .config import SlackConfig
 from .service import Refused, Service, Turn
 
-__all__ = ["ANSWER_EVENT", "SlackApi", "SlackChannel"]
+__all__ = ["ANSWER_EVENT", "INTENT_ACTION", "SlackApi", "SlackChannel"]
 
 _log = logging.getLogger("stateway.channels.slack")
 
 ANSWER_EVENT = "stateway_answer"
 """Message metadata on an agent's answer, so a thread's history takes answers and leaves out
 this channel's notices."""
+
+INTENT_ACTION = "stateway_intent"
+"""The action ID of a button that chooses a message's intent. Its value is the message's
+timestamp and the intent, joined by ``|``."""
 
 _SECTION_CHARS = 2900
 _MAX_SECTIONS = 12
@@ -56,6 +60,10 @@ class SlackApi(Protocol):
         metadata: Mapping[str, Any] | None,
     ) -> None:
         """``chat.postMessage`` into the thread."""
+        ...
+
+    def update(self, channel: str, ts: str, text: str, blocks: Sequence[Mapping[str, Any]]) -> None:
+        """``chat.update``: replace one of this app's messages."""
         ...
 
 
@@ -132,10 +140,29 @@ class SlackChannel:
         prompt = self._plain(text)
         if not prompt:
             return
+        await self._run(agent, channel, thread, ts, person, prompt)
+
+    async def _run(
+        self,
+        agent: str,
+        channel: str,
+        thread: str,
+        ts: str,
+        person: str,
+        prompt: str,
+        intent: str | None = None,
+    ) -> None:
+        """Start a run for ``person`` on the message at ``ts`` and post its answer."""
         history = await self._history(channel, thread, ts) if thread != ts else []
-        started = await self._service.start(agent, person, prompt, history)
+        started = await self._service.start(agent, person, prompt, history, intent=intent)
         if isinstance(started, Refused):
-            await self._notice(channel, thread, _refusal(started))
+            if started.code == "intent_unconfirmed" and started.candidates and intent is None:
+                text = "I can't tell which kind of task this is. Which one do you mean?"
+                await asyncio.to_thread(
+                    self._api.post, channel, thread, text, _choices(text, ts, started), None
+                )
+            else:
+                await self._notice(channel, thread, _refusal(started))
             return
         pieces: list[str] = []
         calls: list[str] = []
@@ -161,6 +188,63 @@ class SlackChannel:
             _blocks(answer, calls),
             {"event_type": ANSWER_EVENT, "event_payload": {"run_id": started.run_id}},
         )
+
+    async def interact(self, payload: Mapping[str, Any]) -> None:
+        """Handle a click on one of this channel's buttons. Only the person who asked may
+        choose the intent of their own message."""
+        team, user, place, message = (
+            _fields(payload.get(key)) for key in ("team", "user", "channel", "message")
+        )
+        actions = payload.get("actions")
+        if payload.get("type") != "block_actions" or not isinstance(actions, list):
+            return
+        if team.get("id") != self._config.workspace or len(actions) != 1:
+            return
+        action = _fields(actions[0])
+        channel, clicker = _text(place.get("id")), _text(user.get("id"))
+        asked, _, intent = _text(action.get("value")).partition("|")
+        prompt_ts, thread = _text(message.get("ts")), _text(message.get("thread_ts"))
+        if not _text(action.get("action_id")).startswith(INTENT_ACTION):
+            return
+        if message.get("user") != self._bot_user:
+            return
+        if not (channel and clicker and asked and intent and prompt_ts and thread):
+            return
+        direct = channel.startswith("D")
+        target = self._config.direct_messages if direct else self._config.channels.get(channel)
+        if target is None:
+            return
+        async with self._slots:
+            try:
+                await self._choose(target.agent, channel, thread, prompt_ts, asked, clicker, intent)
+            except Exception as error:
+                _log.error("slack click failed: %s", type(error).__name__)
+                await self._notice(channel, thread, "Something went wrong, so I didn't answer.")
+
+    async def _choose(
+        self,
+        agent: str,
+        channel: str,
+        thread: str,
+        prompt_ts: str,
+        asked: str,
+        clicker: str,
+        intent: str,
+    ) -> None:
+        # The channel keeps no conversation, so the message is read from Slack again.
+        messages = await asyncio.to_thread(self._api.replies, channel, thread)
+        original = next((m for m in messages if m.get("ts") == asked), None)
+        if original is None or original.get("user") != clicker or original.get("bot_id"):
+            return
+        person = await self._person(clicker)
+        prompt = self._plain(_text(original.get("text")))
+        if person is None or not prompt:
+            return
+        if not _remember(self._seen, (channel, f"choice:{prompt_ts}")):
+            return
+        chosen = f"Task: {intent}"
+        await asyncio.to_thread(self._api.update, channel, prompt_ts, chosen, _blocks(chosen, []))
+        await self._run(agent, channel, thread, asked, person, prompt, intent)
 
     async def _person(self, user: str) -> str | None:
         """The email of a full workspace member, or None for anyone else."""
@@ -224,6 +308,10 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _fields(value: object) -> Mapping[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _remember(seen: OrderedDict[tuple[str, str], None], key: tuple[str, str]) -> bool:
     """Record ``key``; False when it was already there. The oldest are forgotten."""
     if key in seen:
@@ -255,6 +343,20 @@ def _refusal(refused: Refused) -> str:
             return "I'm busy with other requests. Try again in a moment."
         case _:
             return f"I couldn't start ({refused.code})."
+
+
+def _choices(text: str, ts: str, refused: Refused) -> list[dict[str, Any]]:
+    """One button per candidate intent, each naming the message it is for."""
+    buttons = [
+        {
+            "type": "button",
+            "action_id": INTENT_ACTION if index == 0 else f"{INTENT_ACTION}_{index}",
+            "text": {"type": "plain_text", "text": intent[:75], "emoji": False},
+            "value": f"{ts}|{intent}",
+        }
+        for index, intent in enumerate(refused.candidates[:5])
+    ]
+    return [*_blocks(text, []), {"type": "actions", "elements": buttons}]
 
 
 def _call_line(event: Mapping[str, Any]) -> str:

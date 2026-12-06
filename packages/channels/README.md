@@ -55,6 +55,7 @@ or result.
   `im:history`).
 - **Event subscriptions:** `app_mention`, and `message.channels`, `message.groups` and
   `message.im` for the places it serves.
+- **Interactivity** on, for the buttons. With Socket Mode it needs no request URL.
 
 ## What it does
 
@@ -67,8 +68,10 @@ or result.
   answered in continue it without a mention until the process restarts; after that, mention
   the app again. The run's history is the thread's earlier text, read from Slack each time:
   what people wrote, and the agent's own answers.
-- **Intent.** The channel names no intent; the service's rules choose it. When they can't,
-  the channel says so and starts nothing.
+- **Intent.** The channel names no intent; the service's rules choose it. When they can't
+  tell, the channel posts a button per candidate. Only the person who asked can choose, and
+  the run then starts under that intent. The service still checks it against the agent's
+  declared intents and policy.
 - **The answer.** The run's text, then one line per tool call: the tool, whether it ran,
   the reason when it was denied, and the decision ID. Model text is posted as plain text,
   so it can't mention people or channels or produce links.

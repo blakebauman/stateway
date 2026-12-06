@@ -3,10 +3,11 @@
 from .config import ChannelsConfig, ServiceConfig, SlackConfig, SlackPlace, load_channels
 from .run import WebApi, run_slack
 from .service import Refused, Service, Started, Turn
-from .slack import ANSWER_EVENT, SlackApi, SlackChannel
+from .slack import ANSWER_EVENT, INTENT_ACTION, SlackApi, SlackChannel
 
 __all__ = [
     "ANSWER_EVENT",
+    "INTENT_ACTION",
     "ChannelsConfig",
     "Refused",
     "Service",
