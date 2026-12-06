@@ -6,16 +6,18 @@ nothing else; the developer reviews and commits the result.
 """
 
 import asyncio
+import json
 import os
 import re
 import tempfile
+import tomllib
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
-from stateway_evals import EvalCases
+from stateway_evals import EVALS_SCHEMA, EvalCase, EvalCases
 from stateway_policy import (
     PolicyDecisionPoint,
     ReplayReport,
@@ -38,7 +40,7 @@ _EVIDENCE_DIR = "evidence"
 class AuthoringError(Exception):
     """A file request that can't be served. ``code`` is the error the route answers with."""
 
-    def __init__(self, code: Literal["not_found", "not_editable"]) -> None:
+    def __init__(self, code: Literal["not_found", "not_editable", "no_evals_file"]) -> None:
         super().__init__(code)
         self.code = code
 
@@ -56,6 +58,23 @@ class Rebuilt:
     release_digest: str
     restart_for: tuple[str, ...]
     """Settings the rebuild changed that only a restart of ``stateway dev`` applies."""
+
+
+def _toml(value: str | tuple[str, ...]) -> str:
+    """A TOML basic string, or an array of them. JSON's escapes are TOML's, bar DEL."""
+    if isinstance(value, tuple):
+        return "[" + ", ".join(_toml(item) for item in value) + "]"
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
+
+
+def _case_table(case: EvalCase) -> str:
+    """One ``[[cases]]`` table, with fields at their defaults left out."""
+    fields = case.model_dump(exclude_defaults=True)
+    order = ("id", "agent", "skill", "intent", "user", "prompt", "mode")
+    lists = ("expected_tools", "allowed_tools", "expected_denied", "answer_contains")
+    lines = ["[[cases]]"]
+    lines += [f"{name} = {_toml(fields[name])}" for name in (*order, *lists) if name in fields]
+    return "\n".join(lines) + "\n"
 
 
 class Authoring:
@@ -229,6 +248,40 @@ class Authoring:
             return EvalCases.load(self.root / path)
         except (OSError, ValueError) as error:
             raise BuildError([str(error)]) from None
+
+    def evals_file(self) -> str | None:
+        """The cases file the manifest names, inside the app directory, or None."""
+        try:
+            manifest = load_manifest(self.manifest_path)
+        except OSError, ValueError:
+            return None
+        return self._inside(manifest.evals) if manifest.evals is not None else None
+
+    def add_eval_case(self, case: EvalCase) -> str:
+        """Append ``case`` to the cases file, leaving what is there as written, and return
+        the file's path. Raises :class:`AuthoringError` when the manifest names no cases
+        file, and :class:`BuildError` when the file with the case added would not load,
+        such as a second case with the same id for the agent."""
+        path = self.evals_file()
+        if path is None:
+            raise AuthoringError("no_evals_file")
+        target = self.root / path
+        if target.is_symlink() or target.is_dir():
+            raise AuthoringError("not_editable")
+        try:
+            before = target.read_text(encoding="utf-8") if target.exists() else ""
+        except (OSError, UnicodeDecodeError) as error:
+            raise BuildError([f"{path}: {error}"]) from None
+        start = before.rstrip("\n") + "\n\n" if before.strip() else f'format = "{EVALS_SCHEMA}"\n\n'
+        text = start + _case_table(case)
+        try:
+            added = EvalCases.model_validate(tomllib.loads(text)).cases[-1]
+        except ValueError as error:
+            raise BuildError([f"{path}: {error}"]) from None
+        if added != case:  # The file must hold exactly the case that was asked for.
+            raise BuildError([f"{path}: the case could not be written as TOML"])
+        self._replace(target, text)
+        return path
 
     async def tools(self) -> ToolReport:
         """What each server offers now, against the manifest and the lock. Reads only."""

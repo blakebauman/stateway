@@ -28,6 +28,9 @@ Under `stateway dev`, a job started with `skill` measures one skill (`SkillMeasu
 the comparison, so a case costs two runs per repeat. The evidence names the digest of the
 skill in the build in force, and it is written to disk only by the save route.
 
+`Authoring.add_eval_case` appends a case to the app's cases file as a `[[cases]]` table and
+checks that the file still loads with exactly that case. It never rewrites what is there.
+
 A model-backed `Decider` for intent selection
 (ADR-0006) needs the same kind of evidence that it beats `RuleDecider` before it replaces it, and
 its model version must be recorded so replay stays reproducible.
