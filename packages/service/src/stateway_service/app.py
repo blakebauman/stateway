@@ -30,6 +30,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from stateway_evals import EvalCase
+from stateway_evals import AblationReport, EvalCase
 from stateway_gateway import Gateway, McpClientConnection, ToolCatalog
 from stateway_harness import RunResult, Session, Usage
 from stateway_policy import (
@@ -65,7 +66,7 @@ from stateway_policy import (
     select_intent,
 )
 from stateway_runtime import RunLimitExceeded, RunNotFound
-from stateway_skills import SkillBundle
+from stateway_skills import EvalEvidence, SkillBundle, evidence_shortfalls
 from stateway_telemetry import (
     IntentSelected,
     TraceRecorder,
@@ -76,7 +77,7 @@ from stateway_telemetry import (
 
 from .authoring import Authoring, AuthoringError
 from .calls import CallContext, ToolCalls
-from .evaluation import Evaluations
+from .evaluation import Evaluations, SkillMeasure
 from .identity import IdentityMap, IdentityVerifier
 from .release import BuildError
 from .runs import CallerGrant, HostedRuns, RunRequest, build_agent, sse, status_body
@@ -250,6 +251,14 @@ class EvalBody(BaseModel):
     """Run every case this many times."""
     agent: str | None = Field(default=None, min_length=1, max_length=128)
     """Run only this agent's cases."""
+    skill: str | None = Field(default=None, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
+    """Measure this skill: run the cases that name it with the skill and without it."""
+
+
+class EvidenceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    skill: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -928,6 +937,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             cases, problems = [], list(error.problems)
         if body.agent is not None:
             cases = [case for case in cases if case.agent == body.agent]
+        measured = None
+        if body.skill is not None:
+            cases = [case for case in cases if case.skill == body.skill]
+            measured = calls.skills.entry(body.skill) if calls.skills is not None else None
+            if measured is None and not problems:
+                problems = [f"Skill {body.skill!r} isn't in the build"]
+            elif not cases and not problems:
+                problems = [f"No case names skill {body.skill!r}"]
         if problems or not cases:
             return JSONResponse(
                 {"error": "invalid_app", "problems": problems or ["There are no cases to run"]},
@@ -957,10 +974,14 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         max_turns = runs.max_turns
         providers = runs.providers
 
-        async def run_case(case: EvalCase) -> RunResult:
+        async def run_case(case: EvalCase, *, without: str | None = None) -> RunResult:
             record = records[case.agent]
             if record is None:  # Checked above; the registry is immutable.
                 raise RuntimeError("unregistered agent")
+            if without is not None:
+                # The agent is never told the skill exists, so it can't ask to load it.
+                kept = tuple(name for name in record.skills if name != without)
+                record = record.model_copy(update={"skills": kept})
             session = Session(
                 intent=case.intent,
                 tenant_id=deps.tenant_id,
@@ -996,8 +1017,50 @@ def build_app(deps: ServiceDependencies) -> Starlette:
         grouped: dict[str, list[EvalCase]] = {}
         for case in cases:
             grouped.setdefault(case.agent, []).append(case)
-        job = evaluations.start(grouped, run_case, repeat=body.repeat, finished=finished)
+        measure = None
+        if measured is not None:
+            skill, digest = measured.name, measured.digest
+
+            def conclude(
+                count: int, pass_rate: float, ablation: AblationReport
+            ) -> tuple[EvalEvidence, list[str]]:
+                # Bound to the digest of the skill that ran: the one in the build in force.
+                evidence = EvalEvidence(
+                    skill=skill,
+                    skill_digest=digest,
+                    suite=f"{skill}-cases",
+                    cases=count,
+                    pass_rate=pass_rate,
+                    ablation_win_rate=ablation.win_rate,
+                )
+                return evidence, evidence_shortfalls(evidence)
+
+            measure = SkillMeasure(skill, partial(run_case, without=skill), conclude)
+        job = evaluations.start(
+            grouped, run_case, repeat=body.repeat, finished=finished, measure=measure
+        )
         return JSONResponse(job.body(), status_code=202)
+
+    async def dev_save_evidence(request: Request) -> Response:
+        authoring = _authoring(request)
+        if authoring is None:
+            return JSONResponse({"error": "not_found"}, status_code=404)
+        try:
+            body = EvidenceBody.model_validate_json(await request.body())
+        except ValidationError:
+            return JSONResponse({"error": "invalid_request"}, status_code=422)
+        job = evaluations.job
+        evidence = job.evidence if job is not None and job.state == "completed" else None
+        if evidence is None or evidence.skill != body.skill:
+            return JSONResponse({"error": "no_evidence"}, status_code=409)
+        text = json.dumps(evidence.model_dump(mode="json"), indent=2) + "\n"
+        try:
+            path, named = await asyncio.to_thread(authoring.save_evidence, body.skill, text)
+        except AuthoringError as error:
+            return JSONResponse({"error": error.code}, status_code=409)
+        except OSError:
+            return JSONResponse({"error": "not_editable"}, status_code=409)
+        return JSONResponse({"path": path, "in_manifest": named})
 
     async def dev_cancel_evals(request: Request) -> Response:
         authoring = _authoring(request)
@@ -1366,6 +1429,7 @@ def build_app(deps: ServiceDependencies) -> Starlette:
             Route("/v1/dev/app/evals", dev_evals, methods=["GET"]),
             Route("/v1/dev/app/evals", dev_start_evals, methods=["POST"]),
             Route("/v1/dev/app/evals/cancel", dev_cancel_evals, methods=["POST"]),
+            Route("/v1/dev/app/evals/evidence", dev_save_evidence, methods=["POST"]),
             Route("/v1/dev/app/replay", dev_replay, methods=["POST"]),
             Route("/v1/dev/app/tools", dev_tools, methods=["GET"]),
             Route("/v1/dev/app/files/{path:path}", dev_read_file, methods=["GET"]),

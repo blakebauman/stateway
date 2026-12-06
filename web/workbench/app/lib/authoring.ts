@@ -184,6 +184,55 @@ export interface EvalJob {
   startedAt: string;
   results: EvalCaseResult[];
   error: string | null;
+  /** The skill the job measures, when it measures one. */
+  skill: string | null;
+  /** Set once a job that measures a skill completes. */
+  measured: SkillMeasured | null;
+}
+
+/** How a skill did: its cases run with it, and the same cases run without it. */
+export interface SkillMeasured {
+  /** Pairs of runs, one with the skill and one without, and which did better. */
+  trials: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  /** Wins plus half the ties, over the pairs. */
+  winRate: number;
+  toolCallsWith: number;
+  toolCallsWithout: number;
+  cases: number;
+  /** Share of runs with the skill that passed. */
+  passRate: number;
+  /** The digest of the skill that was measured. */
+  skillDigest: string;
+  /** Why the evidence is below the bar for a tier above `domain`. */
+  shortfalls: string[];
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' ? value : 0;
+}
+
+function measured(fields: Record<string, unknown>): SkillMeasured | null {
+  const ablation = record(fields.ablation);
+  const evidence = record(fields.evidence);
+  if (typeof ablation.win_rate !== 'number' || typeof evidence.skill_digest !== 'string') {
+    return null;
+  }
+  return {
+    trials: count(ablation.trials),
+    wins: count(ablation.wins),
+    losses: count(ablation.losses),
+    ties: count(ablation.ties),
+    winRate: ablation.win_rate,
+    toolCallsWith: count(ablation.tool_calls_with),
+    toolCallsWithout: count(ablation.tool_calls_without),
+    cases: count(evidence.cases),
+    passRate: count(evidence.pass_rate),
+    skillDigest: evidence.skill_digest,
+    shortfalls: strings(fields.shortfalls),
+  };
 }
 
 export interface EvalState {
@@ -219,6 +268,8 @@ export function evalJob(value: unknown): EvalJob | null {
     startedAt: typeof fields.started_at === 'string' ? fields.started_at : '',
     results,
     error: typeof fields.error === 'string' ? fields.error : null,
+    skill: typeof fields.skill === 'string' ? fields.skill : null,
+    measured: measured(fields),
   };
 }
 
@@ -241,12 +292,23 @@ export function evalState(reply: Reply): EvalState | undefined {
   return { cases, problems: strings(fields.problems), job: evalJob(fields.job) };
 }
 
+/** Where saved evidence went, and whether the manifest names that file. */
+export function savedEvidence(reply: Reply): { path: string; inManifest: boolean } | undefined {
+  const fields = record(reply.body);
+  if (reply.status !== 200 || typeof fields.path !== 'string') return undefined;
+  return { path: fields.path, inManifest: fields.in_manifest === true };
+}
+
 /** Why an eval job did not start, in words for the page. */
 export function evalRefusal(reply: Reply): string[] {
   const fields = record(reply.body);
   const problems = strings(fields.problems);
   if (problems.length > 0) return problems;
   if (fields.error === 'evals_running') return ['An eval job is already running.'];
+  if (fields.error === 'no_evidence') return ['There is no finished measurement to save.'];
+  if (fields.error === 'not_editable' || fields.error === 'not_found') {
+    return ["The evidence can't be written where the manifest names it."];
+  }
   if (fields.error === 'model_not_configured') {
     return ['A model an agent uses has no entry under `[dev.models]` in the manifest.'];
   }

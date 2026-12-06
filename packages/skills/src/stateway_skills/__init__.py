@@ -8,7 +8,15 @@ from .bundle import (
     build_bundle,
     read_manifest_digest,
 )
-from .promotion import EvalEvidence, PromotionError, PromotionPolicy, PromotionRecord, Tier, promote
+from .promotion import (
+    EvalEvidence,
+    PromotionError,
+    PromotionPolicy,
+    PromotionRecord,
+    Tier,
+    evidence_shortfalls,
+    promote,
+)
 from .signing import (
     SIGNATURE_FILE,
     SIGNATURE_SCHEMA,
@@ -38,6 +46,7 @@ __all__ = [
     "SkillSummary",
     "Tier",
     "build_bundle",
+    "evidence_shortfalls",
     "file_digest",
     "generate_keypair",
     "lint_skill",
