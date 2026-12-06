@@ -52,6 +52,7 @@ The output directory contains:
 | [stateway-gateway](packages/gateway/README.md) | MCP tool gateway with a disabled-by-default catalog and per-agent allowlists |
 | [stateway-skills](packages/skills/README.md) | SKILL.md loading and lint, tiers, eval-gated promotion, digest-pinned bundles |
 | [stateway-evals](packages/evals/README.md) | Golden cases, trajectory grading, with/without-skill ablation |
+| [stateway-knowledge](packages/knowledge/README.md) | Knowledge sources: the search result format and keyword search over a folder of files |
 | [stateway-channels](packages/channels/README.md) | The Slack channel: agents answer in threads, for the person who asked |
 | [stateway-service](packages/service/README.md) | Central mode: MCP gateway proxy and decision API behind verified identity, with `/health` and `/ready`; `stateway serve` and a container image |
 | [stateway-telemetry](packages/telemetry/README.md) | OpenTelemetry GenAI spans and the content-free `stateway.trace.v1` format |
