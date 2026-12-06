@@ -1,0 +1,5 @@
+# Files under people/ are shown only to the people team. Everything else is shown to anyone
+# whose agent may search the handbook.
+[[rules]]
+paths = ["people/*"]
+users = ["*@people.example.com"]

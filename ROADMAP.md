@@ -84,7 +84,7 @@
   - [x] The result format and a first source: keyword search over a folder of files
     (`stateway knowledge serve`).
   - [x] `passes_user` on a server and the `[knowledge]` table in the manifest.
-  - [ ] Knowledge in the example app and the workbench.
+  - [x] A handbook example app, and knowledge sources on the workbench's Release page.
 - [ ] Ship decision-log segments to a real R2 bucket with a bucket lock, and verify them.
 - [ ] First cloud deployment: one tenant on Compute Engine or GKE Autopilot behind IAP
   (ADR-0008).

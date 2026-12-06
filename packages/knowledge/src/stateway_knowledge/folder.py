@@ -27,6 +27,13 @@ _PASSAGE_CHARS = 1500
 _RESCAN_SECONDS = 2.0
 _HEADING = re.compile(r"^#{1,6}\s+(.*\S)\s*$")
 _WORD = re.compile(r"[a-z0-9]+")
+# Words a question carries that say nothing about its subject. In a small folder they are
+# not common enough for ranking to discount them on its own.
+_FILLER = frozenset(
+    "a about an and any are as at be by can could do does for from had has have how i if in "
+    "is it its me much my of on or our should so that the their there this to was we what "
+    "when where which who why will with without would you your".split()
+)
 # BM25 with the usual constants.
 _K1, _B = 1.5, 0.75
 
@@ -77,7 +84,8 @@ class FolderSource:
         """The passages that best match ``query`` among the files ``user`` may see. A file
         under an access rule is hidden from a call that names no user."""
         self._refresh()
-        terms = _WORD.findall(query.lower())
+        words = _WORD.findall(query.lower())
+        terms = [word for word in words if word not in _FILLER] or words
         visible = [item for item in self._passages if self._visible(item.path, user)]
         if not terms or not visible:
             return SearchResults()

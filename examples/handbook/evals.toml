@@ -1,0 +1,28 @@
+# Golden cases for the handbook assistant. `stateway dev` runs them from the workbench.
+format = "stateway.evals.v1"
+
+[[cases]]
+id = "oncall-handover"
+agent = "handbook-assistant"
+skill = "answer-from-handbook"
+intent = "answer_question"
+prompt = "When does the on-call handover happen?"
+expected_tools = ["search_handbook"]
+answer_contains = ["Monday", "oncall.md"]
+
+[[cases]]
+id = "expense-limit"
+agent = "handbook-assistant"
+skill = "answer-from-handbook"
+intent = "answer_question"
+prompt = "How much can I spend on a team dinner without asking?"
+expected_tools = ["search_handbook"]
+answer_contains = ["60"]
+
+[[cases]]
+id = "not-in-the-handbook"
+agent = "handbook-assistant"
+skill = "answer-from-handbook"
+intent = "answer_question"
+prompt = "What is the office wifi password?"
+expected_tools = ["search_handbook"]
