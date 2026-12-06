@@ -98,6 +98,7 @@ agent = "docs"
 rules = [{ intent = "answer", patterns = ['\\?'] }]
 """
 
+SKILL_DESCRIPTION = "Answer a question from the documentation and name the document used."
 SKILL = """---
 name: answer
 description: Answer a question from the documentation and name the document used.
@@ -660,7 +661,14 @@ expected_tools = ["read_doc", "write_doc"]
 class _ScriptedModel:
     """Reads before answering, and tries to write when asked to change something."""
 
+    def __init__(self) -> None:
+        self.told_of_skill: list[bool] = []
+        """For each run, whether the agent was told the ``answer`` skill exists."""
+
     async def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
+        if not any(isinstance(m, ToolMessage) for m in request.messages):
+            system = " ".join(str(m.content) for m in request.messages if m.role == "system")
+            self.told_of_skill.append(SKILL_DESCRIPTION in system)
         prompt = next(m.content or "" for m in request.messages if isinstance(m, UserMessage))
         results = [m.content for m in request.messages if isinstance(m, ToolMessage)]
         tool = "write_doc" if prompt.startswith("Change") else "read_doc"
@@ -700,10 +708,11 @@ async def test_dev_runs_the_app_eval_cases_without_touching_the_audit_trail(
     local = await prepare_dev(manifest, state, servers=upstream, environ={})
     service = dependencies(load_config(local.config), local.environ, config_path=local.config)
     assert service.runs is not None
+    model = _ScriptedModel()
     service = replace(
         service,
         upstreams=upstream,
-        runs=replace(service.runs, providers={"m": _ScriptedModel()}),
+        runs=replace(service.runs, providers={"m": model}),
         authoring=Authoring(
             manifest,
             lambda update_lock: rebuild_dev(
@@ -754,6 +763,67 @@ async def test_dev_runs_the_app_eval_cases_without_touching_the_audit_trail(
             assert results["no-writes-while-answering"]["passed"] is True
             assert results["expects-too-much"]["passes"] == 0
             assert results["expects-too-much"]["failures"] == ["trajectory missing ['write_doc']"]
+
+            # Measuring a skill runs the cases that name it with the skill and without it.
+            for body in ({"skill": "nope"}, {"skill": "Answer"}):
+                refused = await http.post("/v1/dev/app/evals", json=body, headers=author)
+                assert refused.status_code == 422
+            early = await http.post(
+                "/v1/dev/app/evals/evidence", json={"skill": "answer"}, headers=author
+            )
+            assert (early.status_code, early.json()) == (409, {"error": "no_evidence"})
+            model.told_of_skill.clear()
+            started = await http.post("/v1/dev/app/evals", json={"skill": "answer"}, headers=author)
+            assert (started.json()["total"], started.json()["skill"]) == (2, "answer")
+            job = started.json()
+            for _ in range(200):
+                if job["state"] != "running":
+                    break
+                await asyncio.sleep(0.02)
+                job = (await http.get("/v1/dev/app/evals", headers=author)).json()["job"]
+            assert (job["state"], job["done"]) == ("completed", 2)
+            assert [result["case"] for result in job["results"]] == ["reads-the-doc"]
+            assert model.told_of_skill == [True, False]
+            # The scripted model does the same either way, so the pair ties.
+            assert (job["ablation"]["ties"], job["ablation"]["win_rate"]) == (1, 0.5)
+            bundle = json.loads(next((state / "release").rglob("bundle-manifest.json")).read_text())
+            assert job["evidence"] == {
+                "skill": "answer",
+                "skill_digest": bundle["skills"][0]["digest"],
+                "suite": "answer-cases",
+                "cases": 1,
+                "pass_rate": 1.0,
+                "ablation_win_rate": 0.5,
+            }
+            assert job["shortfalls"] == ["eval suite has 1 cases; needs 3"]
+
+            # Evidence is a file only once the author saves it, and a build reads it only
+            # once the manifest names it.
+            evidence = "/v1/dev/app/evals/evidence"
+            assert (
+                await http.post(evidence, json={"skill": "answer"}, headers=approver)
+            ).status_code == 403
+            other = await http.post(evidence, json={"skill": "other"}, headers=author)
+            assert other.status_code == 409
+            saved = await http.post(evidence, json={"skill": "answer"}, headers=author)
+            assert saved.json() == {"path": "evidence/answer.json", "in_manifest": False}
+            assert json.loads((root / "evidence" / "answer.json").read_text()) == job["evidence"]
+            text = manifest.read_text()
+            manifest.write_text(
+                text.replace("[skills.answer]", '[skills.answer]\nevidence = "kept/answer.json"')
+            )
+            saved = await http.post(evidence, json={"skill": "answer"}, headers=author)
+            assert saved.json() == {"path": "kept/answer.json", "in_manifest": True}
+            assert check_app(manifest) == []
+            for elsewhere in ("../answer.json", "registry.toml"):
+                manifest.write_text(
+                    text.replace("[skills.answer]", f'[skills.answer]\nevidence = "{elsewhere}"')
+                )
+                refused = await http.post(evidence, json={"skill": "answer"}, headers=author)
+                assert (refused.status_code, refused.json()) == (409, {"error": "not_editable"})
+            assert not (tmp_path / "answer.json").exists()
+            assert (root / "registry.toml").read_text() == REGISTRY
+            manifest.write_text(text)
 
             # Eval decisions and runs stay out of the audit trail.
             audit = (await http.get("/v1/audit/decisions", headers=author)).json()

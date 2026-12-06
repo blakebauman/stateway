@@ -32,6 +32,7 @@ __all__ = ["AppFile", "Authoring", "AuthoringError", "Rebuilt"]
 
 _SKILL_NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SKILL_FILE = "SKILL.md"
+_EVIDENCE_DIR = "evidence"
 
 
 class AuthoringError(Exception):
@@ -157,6 +158,30 @@ class Authoring:
         target = self.root / path
         if target.is_symlink() or self._inside(Path(path)) != path:
             raise AuthoringError("not_found")
+        self._replace(target, text)
+
+    def save_evidence(self, skill: str, text: str) -> tuple[str, bool]:
+        """Write a skill's eval evidence where the manifest's ``[skills.<name>]`` entry names
+        it with ``evidence``, or to ``evidence/<name>.json`` when it names none. Returns the
+        path and whether the manifest names it; a build reads the file only when it does."""
+        try:
+            promotion = load_manifest(self.manifest_path).skills.get(skill)
+        except OSError, ValueError:
+            promotion = None
+        if promotion is None or _SKILL_NAME.fullmatch(skill) is None:
+            raise AuthoringError("not_found")
+        named = promotion.evidence is not None
+        path = self._inside(promotion.evidence or Path(_EVIDENCE_DIR) / f"{skill}.json")
+        if path is None or (self.root / path).is_symlink() or (self.root / path).is_dir():
+            raise AuthoringError("not_editable")
+        if path in {file.path for file in self.files()}:
+            # The manifest must not point evidence at one of the app's own sources.
+            raise AuthoringError("not_editable")
+        self._replace(self.root / path, text)
+        return path, named
+
+    @staticmethod
+    def _replace(target: Path, text: str) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".stateway-")
         try:

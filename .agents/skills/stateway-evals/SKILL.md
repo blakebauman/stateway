@@ -21,7 +21,14 @@ same way.
 
 `to_evidence` binds suite and ablation results to the exact skill digest. That `EvalEvidence` is
 what `promote` in `stateway_skills` checks for `core` and `always_on` tiers
-([stateway-skills](../stateway-skills/SKILL.md)). A model-backed `Decider` for intent selection
+([stateway-skills](../stateway-skills/SKILL.md)). `evidence_shortfalls` there is the bar on its own.
+
+Under `stateway dev`, a job started with `skill` measures one skill (`SkillMeasure` in
+`packages/service/src/stateway_service/evaluation.py`). It reuses the runs with the skill for
+the comparison, so a case costs two runs per repeat. The evidence names the digest of the
+skill in the build in force, and it is written to disk only by the save route.
+
+A model-backed `Decider` for intent selection
 (ADR-0006) needs the same kind of evidence that it beats `RuleDecider` before it replaces it, and
 its model version must be recorded so replay stays reproducible.
 

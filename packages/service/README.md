@@ -19,8 +19,9 @@ or as the container image built from the repository's `Dockerfile`.
 | `GET /v1/dev/app` | local author | Under `stateway dev` only: the app's files and what `stateway check` reports |
 | `GET`, `PUT /v1/dev/app/files/{path}` | local author | Under `stateway dev` only: read or replace the manifest, the registry or a skill. `PUT` takes `{"text": "..."}` and answers with the check's problems. |
 | `GET /v1/dev/app/evals` | local author | Under `stateway dev` only: the app's eval cases, why the build can't run them if it can't, and the current or last eval job. |
-| `POST /v1/dev/app/evals` | local author | Start an eval job: every case, `repeat` times (1 to 10), optionally for one `agent`. One job at a time; `409 evals_running` otherwise. |
+| `POST /v1/dev/app/evals` | local author | Start an eval job: every case, `repeat` times (1 to 10), optionally for one `agent`. With `skill`, measure that skill instead: run the cases that name it with the skill and without it. One job at a time; `409 evals_running` otherwise. |
 | `POST /v1/dev/app/evals/cancel` | local author | Stop the running eval job. |
+| `POST /v1/dev/app/evals/evidence` | local author | Write the last job's evidence for `skill` to a file in the app directory. Answers with the `path` and whether the manifest names it (`in_manifest`). `409 no_evidence` when the last job didn't finish measuring that skill. |
 | `POST /v1/dev/app/replay` | local author | Under `stateway dev` only: decide the newest 5,000 recorded requests again under the policy the registry on disk compiles to. Returns the counts and each decision whose outcome would change. Writes nothing. |
 | `GET /v1/dev/app/tools` | local author | Under `stateway dev` only: what each server offers now, with each tool's description and its state against the manifest and the lock (`approved`, `changed`, `unapproved` or `available`), plus enabled tools a server doesn't offer |
 | `POST /v1/dev/app/build` | local author | Under `stateway dev` only: build the files and reload the running service. Body `{"update_lock": false}`. A build that fails answers 422 with its problems and changes nothing. |
@@ -322,7 +323,18 @@ route that edits an app.
     aren't traced, so neither appears under Decisions or Runs.
   - One run may take five minutes; after that its case fails and the job goes on.
   - The result is held in memory: per case, how many runs passed and the grader's reasons.
-    It is not promotion evidence; `stateway_evals.to_evidence` still produces that.
+- **Measuring a skill.** A job started with `skill` runs the cases that name that skill
+  twice: with the skill, and with the skill taken away from the agent. It ends with the
+  comparison and the evidence a promotion above `domain` needs.
+  - The evidence is bound to the digest of the skill in the build in force. Edit the skill
+    and the evidence no longer matches; build, then measure again.
+  - The job reports why the evidence is below the bar for the `core` tier, if it is: at
+    least 3 cases, a pass rate of 0.8 and an ablation win rate of 0.5.
+  - A skill in the `always_on` tier is shown to every agent, so it can't be taken away and
+    the two runs don't differ.
+  - Evidence becomes a file only when you save it. It is written where the skill's
+    `[skills.<name>]` table names it with `evidence`, or to `evidence/<name>.json`. A build
+    reads it only when the manifest names it.
 - **Replay.** `/v1/dev/app/replay` compiles the registry as saved, without building, and
   decides the local log's recorded requests under it. It needs only the policy inputs the
   log holds. The policy in force and the log are untouched.
@@ -346,7 +358,7 @@ and says so when the person's access doesn't include it:
 | Runs | viewer | Recent runs from the trace log, with each run's model calls, tool calls and decisions in order |
 | Release | viewer | The loaded policy bundle, agents, intents and tools |
 | App | under `stateway dev` only | Edit the manifest, the registry and the skills, see the check's problems, and build and reload |
-| Evals | under `stateway dev` only | Run the app's eval cases with a real model and see which pass |
+| Evals | under `stateway dev` only | Run the app's eval cases with a real model and see which pass. Measure a skill with and without it, and save the result as promotion evidence |
 | Replay | under `stateway dev` only | See which recorded decisions the saved files would change, before building |
 | Tools | under `stateway dev` only | See what each server offers and which descriptions changed since they were approved, then approve them and build |
 

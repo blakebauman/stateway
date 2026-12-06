@@ -13,6 +13,7 @@ __all__ = [
     "PromotionPolicy",
     "PromotionRecord",
     "Tier",
+    "evidence_shortfalls",
     "promote",
 ]
 
@@ -56,6 +57,24 @@ class PromotionRecord(BaseModel):
     promoted_at: datetime
 
 
+def evidence_shortfalls(evidence: EvalEvidence, policy: PromotionPolicy | None = None) -> list[str]:
+    """Why ``evidence`` is below the bar for a tier above ``domain``. Empty when it meets it."""
+    rules = policy if policy is not None else PromotionPolicy()
+    reasons: list[str] = []
+    if evidence.cases < rules.min_cases:
+        reasons.append(f"eval suite has {evidence.cases} cases; needs {rules.min_cases}")
+    if evidence.pass_rate < rules.min_pass_rate:
+        reasons.append(f"pass rate {evidence.pass_rate:.2f} is below {rules.min_pass_rate:.2f}")
+    if evidence.ablation_win_rate is None:
+        reasons.append("ablation results are required")
+    elif evidence.ablation_win_rate < rules.min_ablation_win_rate:
+        reasons.append(
+            f"ablation win rate {evidence.ablation_win_rate:.2f} is below "
+            f"{rules.min_ablation_win_rate:.2f}"
+        )
+    return reasons
+
+
 def promote(
     skill: Skill,
     tier: Tier,
@@ -78,19 +97,7 @@ def promote(
         else:
             if evidence.skill != skill.name or evidence.skill_digest != skill.digest:
                 reasons.append("eval evidence is for a different skill version")
-            if evidence.cases < rules.min_cases:
-                reasons.append(f"eval suite has {evidence.cases} cases; needs {rules.min_cases}")
-            if evidence.pass_rate < rules.min_pass_rate:
-                reasons.append(
-                    f"pass rate {evidence.pass_rate:.2f} is below {rules.min_pass_rate:.2f}"
-                )
-            if evidence.ablation_win_rate is None:
-                reasons.append("ablation results are required")
-            elif evidence.ablation_win_rate < rules.min_ablation_win_rate:
-                reasons.append(
-                    f"ablation win rate {evidence.ablation_win_rate:.2f} is below "
-                    f"{rules.min_ablation_win_rate:.2f}"
-                )
+            reasons += evidence_shortfalls(evidence, rules)
     if reasons:
         raise PromotionError(reasons)
     return PromotionRecord(
