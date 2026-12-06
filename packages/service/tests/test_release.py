@@ -4,12 +4,23 @@ import asyncio
 import base64
 import hashlib
 import json
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 
 import httpx2
 import pytest
 from mcp.server.mcpserver import MCPServer
+from pydantic import JsonValue
+from stateway_harness import (
+    AssistantMessage,
+    ChatRequest,
+    ModelEvent,
+    ResponseEnd,
+    ToolCall,
+    ToolMessage,
+    UserMessage,
+)
 from stateway_policy import DecisionRequest, load_bundle
 from stateway_service import (
     BuildError,
@@ -611,6 +622,146 @@ async def test_dev_edits_the_app_files_and_rebuilds_the_running_release(tmp_path
     with pytest.raises(AuthoringError):
         files.read("skills/linked/SKILL.md")
     assert "skills/linked/SKILL.md" not in {file.path for file in files.files()}
+
+
+EVALS = """
+format = "stateway.evals.v1"
+
+[[cases]]
+id = "reads-the-doc"
+agent = "docs"
+skill = "answer"
+intent = "answer"
+prompt = "What does a say?"
+expected_tools = ["read_doc"]
+answer_contains = ["text"]
+
+[[cases]]
+id = "no-writes-while-answering"
+agent = "docs"
+intent = "answer"
+prompt = "Change a."
+expected_denied = ["write_doc"]
+
+[[cases]]
+id = "expects-too-much"
+agent = "docs"
+intent = "answer"
+prompt = "What does b say?"
+expected_tools = ["read_doc", "write_doc"]
+"""
+
+
+class _ScriptedModel:
+    """Reads before answering, and tries to write when asked to change something."""
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ModelEvent]:
+        prompt = next(m.content or "" for m in request.messages if isinstance(m, UserMessage))
+        results = [m.content for m in request.messages if isinstance(m, ToolMessage)]
+        tool = "write_doc" if prompt.startswith("Change") else "read_doc"
+        arguments: dict[str, JsonValue] = {"path": "a"}
+        if tool == "write_doc":
+            arguments["content"] = "new"
+        message = (
+            AssistantMessage(content=f"It says: {results[-1]}")
+            if results
+            else AssistantMessage(tool_calls=(ToolCall(id="c1", name=tool, arguments=arguments),))
+        )
+        yield ResponseEnd(message=message)
+
+
+@pytest.mark.asyncio
+async def test_dev_runs_the_app_eval_cases_without_touching_the_audit_trail(
+    tmp_path: Path,
+) -> None:
+    dev = '\n[dev.servers]\ndocs = "http://127.0.0.1:9000/mcp"\n\n[dev.models.m]\n'
+    dev += 'base_url = "http://127.0.0.1:11434/v1"\nallow_plain_http = true\n'
+    manifest = app(
+        tmp_path / "app", MANIFEST.replace("skills_dir", 'evals = "e.toml"\nskills_dir') + dev
+    )
+    root = manifest.parent
+    # A case can only name what the registry declares.
+    wrong = EVALS.replace('"answer"\nprompt = "Change', '"nope"\nprompt = "Change')
+    (root / "e.toml").write_text(wrong)
+    assert (
+        "e.toml: case 'no-writes-while-answering' names intent 'nope', "
+        "which agent 'docs' doesn't declare"
+    ) in check_app(manifest)
+    (root / "e.toml").write_text(EVALS)
+    upstream = {"docs": server()}
+    await build_release(manifest, tmp_path / "first", servers=upstream, update_lock=True)
+    assert check_app(manifest) == []
+    state = root / ".stateway" / "dev"
+    local = await prepare_dev(manifest, state, servers=upstream, environ={})
+    service = dependencies(load_config(local.config), local.environ, config_path=local.config)
+    assert service.runs is not None
+    service = replace(
+        service,
+        upstreams=upstream,
+        runs=replace(service.runs, providers={"m": _ScriptedModel()}),
+        authoring=Authoring(
+            manifest,
+            lambda update_lock: rebuild_dev(
+                manifest, state, servers=upstream, environ={}, update_lock=update_lock
+            ),
+            subject=CALLER,
+            servers=upstream,
+        ),
+    )
+    author = {"authorization": f"Bearer {local.caller_token.read_text().strip()}"}
+    approver = {"authorization": f"Bearer {local.approver_token.read_text().strip()}"}
+    web = build_app(service)
+    async with web.router.lifespan_context(web):
+        transport = httpx2.ASGITransport(app=web)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http:
+            listed = (await http.get("/v1/dev/app/evals", headers=author)).json()
+            assert [case["id"] for case in listed["cases"]] == [
+                "reads-the-doc",
+                "no-writes-while-answering",
+                "expects-too-much",
+            ]
+            assert listed["cases"][0]["skill"] == "answer"
+            assert (listed["problems"], listed["job"]) == ([], None)
+            files = (await http.get("/v1/dev/app", headers=author)).json()["files"]
+            assert {"path": "e.toml", "kind": "evals", "editable": True} in files
+            assert (await http.get("/v1/dev/app/evals", headers=approver)).status_code == 403
+            assert (await http.post("/v1/dev/app/evals", headers=approver)).status_code == 403
+            for body in ({"repeat": 0}, {"repeat": 11}, {"agent": "nobody"}):
+                refused = await http.post("/v1/dev/app/evals", json=body, headers=author)
+                assert refused.status_code == 422
+
+            started = await http.post("/v1/dev/app/evals", json={"repeat": 2}, headers=author)
+            assert started.status_code == 202
+            assert (started.json()["state"], started.json()["total"]) == ("running", 6)
+            again = await http.post("/v1/dev/app/evals", headers=author)
+            assert again.json() == {"error": "evals_running"}
+            job = started.json()
+            for _ in range(200):
+                if job["state"] != "running":
+                    break
+                await asyncio.sleep(0.02)
+                job = (await http.get("/v1/dev/app/evals", headers=author)).json()["job"]
+            assert (job["state"], job["done"], job["error"]) == ("completed", 6, None)
+            assert {result["agent"] for result in job["results"]} == {"docs"}
+            results = {result["case"]: result for result in job["results"]}
+            assert [result["runs"] for result in job["results"]] == [2, 2, 2]
+            assert results["reads-the-doc"]["passes"] == 2
+            assert results["no-writes-while-answering"]["passed"] is True
+            assert results["expects-too-much"]["passes"] == 0
+            assert results["expects-too-much"]["failures"] == ["trajectory missing ['write_doc']"]
+
+            # Eval decisions and runs stay out of the audit trail.
+            audit = (await http.get("/v1/audit/decisions", headers=author)).json()
+            assert audit["decisions"] == []
+            assert (await http.get("/v1/audit/runs", headers=author)).json()["runs"] == []
+
+            # A case the build can't run is reported instead of started.
+            (root / "e.toml").write_text(EVALS.replace('agent = "docs"', 'agent = "other"'))
+            stale = await http.post("/v1/dev/app/evals", headers=author)
+            assert stale.status_code == 422 and len(stale.json()["problems"]) == 3
+            (root / "e.toml").write_text("format = ")
+            broken = (await http.get("/v1/dev/app/evals", headers=author)).json()
+            assert broken["cases"] == [] and broken["problems"]
 
 
 @pytest.mark.asyncio

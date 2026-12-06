@@ -197,6 +197,19 @@
         "servers": {}
       }
     },
+    "evals": {
+      "anyOf": [
+        {
+          "format": "path",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Evals"
+    },
     "format": {
       "const": "stateway.app.v1",
       "title": "Format",

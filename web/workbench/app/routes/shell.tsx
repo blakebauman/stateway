@@ -3,6 +3,7 @@ import {
   Activity,
   Boxes,
   FilePen,
+  FlaskConical,
   History,
   ListChecks,
   MessagesSquare,
@@ -25,6 +26,7 @@ const NAV = [
 const AUTHORING = [
   { to: '/app', label: 'App', icon: FilePen },
   { to: '/tools', label: 'Tools', icon: Wrench },
+  { to: '/evals', label: 'Evals', icon: FlaskConical },
   { to: '/replay', label: 'Replay', icon: History },
 ] as const;
 

@@ -25,7 +25,7 @@ WORKDIR /src
 COPY . .
 COPY --from=web /src/web/workbench/build/client packages/service/src/stateway_service/workbench_assets
 RUN for package in stateway-telemetry stateway-policy stateway-skills stateway-gateway \
-        stateway-harness stateway-runtime stateway-service; do \
+        stateway-harness stateway-evals stateway-runtime stateway-service; do \
         uv build --wheel --package "$package" --out-dir /dist || exit 1; \
     done \
     && uv export --locked --no-dev --no-emit-workspace --no-editable --package stateway-service \

@@ -14,6 +14,7 @@ TOML, kept in Git with the app. Unknown keys are refused.
 | `format`, `name`, `version` | `stateway.app.v1`, the app's name and its version |
 | `registry` | Path to the policy registry, relative to the manifest (default `registry.toml`) |
 | `skills_dir` | The directory holding one folder per skill |
+| `evals` | Optional path to the app's eval cases ([`stateway.evals.v1`](../../evals/docs/formats.md)) |
 | `[skills.<name>]` | How a skill enters the bundle: `tier`, `approved_by`, `promoted_at`, and an `evidence` file for tiers above `domain` |
 | `[servers.<name>]` | An upstream MCP server: its `owner` and the `tools` to enable from it. Other tools it offers stay disabled. |
 | `[[intent_rules]]` | For one `agent`, the `rules` (intent and patterns) for choosing a session intent |

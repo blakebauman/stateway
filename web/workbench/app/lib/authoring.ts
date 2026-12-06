@@ -4,7 +4,7 @@ import { type Reply, record } from './service.ts';
 export interface AppFile {
   /** Relative to the app directory. */
   path: string;
-  kind: 'manifest' | 'registry' | 'skill' | 'lock';
+  kind: 'manifest' | 'registry' | 'skill' | 'evals' | 'lock';
   editable: boolean;
 }
 
@@ -154,4 +154,101 @@ export function replayResult(reply: Reply): ReplayResult {
     kind: 'failed',
     problems: problems.length > 0 ? problems : [`The service answered ${reply.status}.`],
   };
+}
+
+/** One of the app's eval cases, from the file the manifest names with `evals`. */
+export interface EvalCase {
+  id: string;
+  agent: string;
+  skill: string | null;
+  intent: string;
+  prompt: string;
+}
+
+/** How one case did across its runs. */
+export interface EvalCaseResult {
+  agent: string;
+  case: string;
+  passes: number;
+  runs: number;
+  /** The grader's reasons, across the runs that failed. */
+  failures: string[];
+}
+
+export interface EvalJob {
+  state: 'running' | 'completed' | 'failed' | 'cancelled';
+  /** Agent runs the job makes, and how many have finished. */
+  total: number;
+  done: number;
+  repeat: number;
+  startedAt: string;
+  results: EvalCaseResult[];
+  error: string | null;
+}
+
+export interface EvalState {
+  cases: EvalCase[];
+  /** Why the build in force can't run the cases. */
+  problems: string[];
+  job: EvalJob | null;
+}
+
+const JOB_STATES = ['running', 'completed', 'failed', 'cancelled'];
+
+/** An eval job from the service, with one result per case that has finished. */
+export function evalJob(value: unknown): EvalJob | null {
+  const fields = record(value);
+  if (typeof fields.state !== 'string' || !JOB_STATES.includes(fields.state)) return null;
+  const results: EvalCaseResult[] = [];
+  for (const row of Array.isArray(fields.results) ? fields.results : []) {
+    const item = record(row);
+    if (typeof item.case !== 'string' || typeof item.agent !== 'string') continue;
+    results.push({
+      agent: item.agent,
+      case: item.case,
+      passes: typeof item.passes === 'number' ? item.passes : 0,
+      runs: typeof item.runs === 'number' ? item.runs : 0,
+      failures: strings(item.failures),
+    });
+  }
+  return {
+    state: fields.state as EvalJob['state'],
+    total: typeof fields.total === 'number' ? fields.total : 0,
+    done: typeof fields.done === 'number' ? fields.done : 0,
+    repeat: typeof fields.repeat === 'number' ? fields.repeat : 1,
+    startedAt: typeof fields.started_at === 'string' ? fields.started_at : '',
+    results,
+    error: typeof fields.error === 'string' ? fields.error : null,
+  };
+}
+
+/** The cases and the job from a successful reply to listing the evals. */
+export function evalState(reply: Reply): EvalState | undefined {
+  const fields = record(reply.body);
+  if (reply.status !== 200 || !Array.isArray(fields.cases)) return undefined;
+  const cases: EvalCase[] = [];
+  for (const value of fields.cases) {
+    const item = record(value);
+    if (typeof item.id !== 'string' || typeof item.agent !== 'string') continue;
+    cases.push({
+      id: item.id,
+      agent: item.agent,
+      skill: typeof item.skill === 'string' ? item.skill : null,
+      intent: typeof item.intent === 'string' ? item.intent : '',
+      prompt: typeof item.prompt === 'string' ? item.prompt : '',
+    });
+  }
+  return { cases, problems: strings(fields.problems), job: evalJob(fields.job) };
+}
+
+/** Why an eval job did not start, in words for the page. */
+export function evalRefusal(reply: Reply): string[] {
+  const fields = record(reply.body);
+  const problems = strings(fields.problems);
+  if (problems.length > 0) return problems;
+  if (fields.error === 'evals_running') return ['An eval job is already running.'];
+  if (fields.error === 'model_not_configured') {
+    return ['A model an agent uses has no entry under `[dev.models]` in the manifest.'];
+  }
+  return [`The service answered ${reply.status}.`];
 }

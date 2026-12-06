@@ -11,6 +11,9 @@ the caller, for example with the harness `RecordedProvider`, so cases run withou
 `grade_trajectory` in `trajectory.py` scores in [0, 1]: `in_order` tolerates extra calls with a
 penalty, `exact` passes only on an identical sequence. Keep scores bounded and symmetric.
 
+An app keeps its cases in the file its manifest names with `evals` (`EvalCases` in `cases.py`,
+`stateway.evals.v1`). `stateway check` validates it against the registry.
+
 `run_suite` reports per-case results. `ablate` replays each case with and without the skill and
 asks a `Judge` which run is better; ties count as half a win. `TrajectoryJudge` is deterministic
 and sees only outcome metrics, never which variant had the skill. Keep any new judge blind the

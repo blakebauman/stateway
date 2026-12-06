@@ -5,6 +5,7 @@ name = "governed-docs"
 version = "2026.11.30"
 registry = "registry.toml"
 skills_dir = "skills"
+evals = "evals.toml"
 
 [skills.answer-from-docs]
 tier = "domain"
