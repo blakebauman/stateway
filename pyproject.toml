@@ -20,13 +20,13 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "hypothesis==6.170.27",
+    "hypothesis==6.170.28",
     "opentelemetry-sdk==1.45.2",
     "pip-audit==2.10.1",
     "opentelemetry-semantic-conventions==0.66b2",
     "mypy==2.4.1",
     "pydantic==2.14.4",
-    "types-boto3[s3]==1.44.15",
+    "types-boto3[s3]==1.44.19",
     "types-jsonschema==4.26.0.20261006",
     "types-pyyaml==6.0.12.20261122",
     "pytest==9.2.0",
