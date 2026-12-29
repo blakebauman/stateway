@@ -5,10 +5,10 @@
 # Run:   docker run -p 8080:8080 -v ./config:/etc/stateway:ro -v stateway-data:/var/lib/stateway \
 #          -e STATEWAY_SERVICE_TOKEN_HASHES=... stateway-service
 
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # The workbench: static files only. Nothing from this stage but its output reaches the image.
-FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS web
 WORKDIR /src/web
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 COPY web/ui/package.json ui/
@@ -19,7 +19,7 @@ COPY web .
 COPY packages/runtime/tests/fixtures /src/packages/runtime/tests/fixtures
 RUN pnpm check && pnpm test && pnpm build
 
-FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS build
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0 AS build
 COPY --from=uv /uv /bin/uv
 WORKDIR /src
 COPY . .
@@ -32,7 +32,7 @@ RUN for package in stateway-telemetry stateway-policy stateway-skills stateway-g
     && uv export --locked --no-dev --no-emit-workspace --no-editable --package stateway-service \
         --format requirements.txt --output-file /dist/requirements.txt
 
-FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 RUN useradd --system --uid 10001 --home-dir /var/lib/stateway --shell /usr/sbin/nologin stateway \
     && mkdir -p /var/lib/stateway /etc/stateway && chown stateway /var/lib/stateway
 COPY --from=build /dist /tmp/dist
